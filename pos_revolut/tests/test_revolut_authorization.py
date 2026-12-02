@@ -338,3 +338,7 @@ class TestCashierRegisterLoad(TransactionCase):
         self.assertNotIn("sale_order_count", loaded)
         self.assertNotIn("revolut_authorization_id", loaded)
         self.assertNotIn("revolut_external_refund_ids", loaded)
+
+        privileged_fields = order.sudo()._load_pos_data_fields(config)
+        self.assertIn("sale_order_count", privileged_fields)
+        self.assertNotIn("revolut_external_refund_ids", privileged_fields)

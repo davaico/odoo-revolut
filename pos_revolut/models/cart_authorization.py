@@ -281,12 +281,15 @@ class PosOrder(models.Model):
     @api.model
     def _load_pos_data_fields(self, config):
         selected = super()._load_pos_data_fields(config)
-        # Native [] means read all, rather than no fields. Keep the persisted
-        # authority relation server-side; the checked checkout RPC returns IDs.
+        # Match Odoo 19 read() for an empty selection. Authority, recovery and
+        # manager worklist relations remain server-side even for privileged users.
         selected = selected or list(self.fields_get(attributes=()))
-        return list(dict.fromkeys(name for name in selected + [
-            'revolut_payable_target','revolut_has_authority_exposure'
-        ] if name not in {'revolut_authorization_id', 'revolut_recovery_revision', 'revolut_recovered_tenders'}))
+        server_only = {
+            "revolut_authorization_id", "revolut_recovery_revision",
+            "revolut_recovered_tenders", "revolut_external_refund_ids",
+        }
+        names = selected + ["revolut_payable_target", "revolut_has_authority_exposure"]
+        return list(dict.fromkeys(name for name in names if name not in server_only))
 
     def _revolut_authority_contents(self):
         self.ensure_one()
