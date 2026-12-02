@@ -55,6 +55,11 @@ jobs:
             /pos_revolut:TestRevolutRefund.test_repeated_partial_refunds_can_use_full_remaining_balance
             /pos_revolut:TestRevolutPaymentMethod.test_pos_data_exports_no_revolut_credentials
           )
+          modules=pos_revolut
+          if [[ "$version" == 19 ]]; then
+            modules+=,pos_sale
+            tests+=(/pos_revolut:TestCashierRegisterLoad.test_cashier_loads_open_orders)
+          fi
           test_tags=$(IFS=,; echo "${tests[*]}")
           log="$RUNNER_TEMP/odoo-smoke.log"
           compose=(docker compose -f compose.yaml -f .github/compose.smoke.yaml)
@@ -64,7 +69,7 @@ jobs:
           "${compose[@]}" run --rm --no-deps -T --entrypoint python3 odoo \
             /opt/odoo-test-guard/verify_merchant_http_guard.py
           "${compose[@]}" run --rm --no-deps -T odoo \
-            --database odoo_revolut_smoke --init pos_revolut --stop-after-init \
+            --database odoo_revolut_smoke --init "$modules" --stop-after-init \
             --workers 0 --max-cron-threads 0 --test-tags "$test_tags" \
             --log-level warn --log-handler odoo.tests.result:INFO \
             --log-handler odoo.addons.pos_revolut.tests:INFO 2>&1 | tee "$log"

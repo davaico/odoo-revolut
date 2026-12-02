@@ -216,13 +216,6 @@ class NativeExternalReturn(models.Model):
                 if order.state == "draft" and order.name == "/" and order.pos_reference:
                     order.display_name = order.pos_reference
 
-    @api.model
-    def _load_pos_data_fields(self, config):
-        # Native POS requests an explicit field list, including new addon
-        # fields. Manager worklist relations belong only in the backend form.
-        names = super()._load_pos_data_fields(config) or list(self._fields)
-        return [name for name in names if name != "revolut_external_refund_ids"]
-
     def _check_revolut_order(self):
         result = super()._check_revolut_order()
         for order in self:
