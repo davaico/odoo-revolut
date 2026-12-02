@@ -1,3 +1,4 @@
+import ast
 import importlib.machinery
 import importlib.util
 import io
@@ -276,6 +277,14 @@ class TestRemoteDeploymentWorkflow(unittest.TestCase):
             release = deployment._extract_release()
             self.assertTrue((release / "pos_revolut" / "__manifest__.py").is_file())
             self.assertFalse((release / "pos_revolut_restaurant").exists())
+
+    def test_distributed_restaurant_manifests_have_matching_versions(self):
+        base = REPOSITORY_ROOT / "pos_revolut" / "__manifest__.py"
+        companion = REPOSITORY_ROOT / "pos_revolut_restaurant_integration" / "__manifest__.py"
+        self.assertEqual(
+            ast.literal_eval(base.read_text())["version"],
+            ast.literal_eval(companion.read_text())["version"],
+        )
 
     def test_restaurant_artifact_requires_matching_companion(self):
         remote = load_script("deploy-addon-remote")

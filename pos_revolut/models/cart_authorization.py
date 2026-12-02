@@ -285,7 +285,7 @@ class PosOrder(models.Model):
         selected = super()._load_pos_data_fields(config)
         # Native [] means read all, rather than no fields. Keep the persisted
         # authority relation server-side; the checked checkout RPC returns IDs.
-        selected = selected or list(self._fields)
+        selected = selected or self.check_field_access_rights("read", None)
         return list(dict.fromkeys(name for name in selected + [
             'revolut_payable_target','revolut_has_authority_exposure'
         ] if name not in {'revolut_authorization_id', 'revolut_recovery_revision', 'revolut_recovered_tenders'}))
