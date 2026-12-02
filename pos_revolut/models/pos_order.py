@@ -388,29 +388,29 @@ class PosOrder(models.Model):
                 self._revolut_retire_draft_sale_tenders()
             return super().write(values)
 
-    def _revolut_draft_sale_tenders(self):
+    def _revolut_draft_sale_payments(self):
         self.ensure_one()
-        if self.state != "draft" or self.is_refund or self._revolut_return_source():
-            return self.env["pos.payment"]
-        # A revoked grant can hide the payment line from the cashier. Identify
-        # the guarded orders independently, then enforce access as the caller.
-        return self.sudo().payment_ids.filtered(
-            lambda payment: payment.payment_method_id.use_payment_terminal == "revolut"
-        ).with_env(self.env)
+        if self.state == "draft" and not self.is_refund and not self._revolut_return_source():
+            # A revoked grant can hide tenders on the cached payment_ids
+            # relation. Query the locked order directly, then restore the caller.
+            payments = self.env["pos.payment"].sudo().search([("pos_order_id", "=", self.id)])
+            if any(payment.payment_method_id.use_payment_terminal == "revolut" for payment in payments):
+                return payments.with_env(self.env)
+        return self.env["pos.payment"]
 
     def _revolut_retire_draft_sale_tenders(self):
         # Both core POS and pos_self_order cancel before native removal. Check
         # and retire the original tender under the draft's mutation locks.
         for order in self:
-            tenders = order._revolut_draft_sale_tenders()
-            if not tenders:
+            payments = order._revolut_draft_sale_payments()
+            if not payments:
                 continue
             order.config_id._check_revolut_register_access(session=order.session_id, order=order)
-            if order.sudo().payment_ids - tenders.sudo():
+            if any(payment.payment_method_id.use_payment_terminal != "revolut" for payment in payments):
                 raise UserError(_("Resolve the other payment lines before removing this Revolut order."))
             if order._revolut_has_exposure():
                 raise UserError(_("Reconcile the exposed Revolut operation before cancelling this order."))
-            tenders.unlink()
+            payments.unlink()
 
     @api.model
     def remove_from_ui(self, server_ids):
@@ -419,7 +419,7 @@ class PosOrder(models.Model):
             ReturnAllocation(self.env).acquire_native_mutation(drafts)
             # Keep the cancelled sale and its retired tender UUIDs. Native POS
             # removes other drafts and installed addons keep their notifications.
-            sales = drafts.filtered(lambda order: order._revolut_draft_sale_tenders())
+            sales = drafts.filtered(lambda order: order._revolut_draft_sale_payments())
             if sales:
                 sales.write({"state": "cancel"})
             removed_ids = super().remove_from_ui(server_ids)
