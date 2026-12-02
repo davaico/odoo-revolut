@@ -12,8 +12,15 @@ from odoo.tests.common import TransactionCase, new_test_user
 
 class TestRevolutPaymentMethod(TransactionCase):
     LOCATION_ID = "123e4567-e89b-12d3-a456-426614174000"
+    SECRET_REFERENCE = "ODOO_REVOLUT_SECRET_TEST_TERMINAL"
     SECRET_VALUE = "test-only-not-a-credential"
     TERMINAL_ID = "0e53f673-7705-473a-a263-89a3e7647c3d"
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {self.SECRET_REFERENCE: self.SECRET_VALUE}))
+        # Exercise the stage policy independently of the hosting database fixture.
+        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
 
     def _create_revolut_payment_method(self, **overrides):
         values = {
@@ -24,7 +31,7 @@ class TestRevolutPaymentMethod(TransactionCase):
             "revolut_location_id": self.LOCATION_ID,
             "revolut_terminal_id": self.TERMINAL_ID,
             "revolut_fulfilment_type": "eat_in",
-            "revolut_secret_reference": "ODOO_REVOLUT_SECRET_TEST_TERMINAL",
+            "revolut_secret_reference": self.SECRET_REFERENCE,
         }
         values.update(overrides)
         return self.env["pos.payment.method"].create(values)
@@ -236,17 +243,18 @@ class TestRevolutPaymentMethod(TransactionCase):
         request_get.return_value = response
         payment_method = self._create_revolut_payment_method()
         invalid_terminal_lists = (
-            [],
-            [{"id": self.TERMINAL_ID, "name": "Counter 1", "online": False}],
+            ([], "terminal was not found"),
+            ([{"id": self.TERMINAL_ID, "name": "Counter 1", "online": False}], "terminal is offline"),
         )
 
-        for terminals in invalid_terminal_lists:
+        for terminals, expected_error in invalid_terminal_lists:
             with self.subTest(terminals=terminals):
                 response.json.return_value = {"terminals": terminals}
-                with self.assertRaises(UserError):
+                with self.assertRaisesRegex(UserError, expected_error):
                     payment_method.action_revolut_check_connection()
 
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
+    @patch.dict(os.environ, {"ODOO_STAGE": "production"})
     def test_production_check_uses_the_fixed_production_host(self, request_get):
         response = Mock()
         response.json.return_value = {
@@ -272,4 +280,5 @@ class TestRevolutPaymentMethod(TransactionCase):
         with self.assertRaises(UserError) as error:
             payment_method.action_revolut_check_connection()
 
+        request_get.assert_called_once()
         self.assertNotIn(self.SECRET_VALUE, str(error.exception))
