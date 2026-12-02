@@ -200,12 +200,12 @@ class TestRevolutPaymentMethod(TransactionCase):
         response = Mock()
         request_get.return_value = response
         payment_method = self._create_revolut_payment_method()
-        invalid_terminal_lists = (
+        cases = (
             ([], "terminal was not found"),
             ([{"id": self.TERMINAL_ID, "name": "Counter 1", "online": False}], "terminal is offline"),
         )
 
-        for terminals, expected_error in invalid_terminal_lists:
+        for terminals, expected_error in cases:
             with self.subTest(terminals=terminals):
                 response.json.return_value = {"terminals": terminals}
                 with self.assertRaisesRegex(UserError, expected_error):
