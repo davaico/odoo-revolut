@@ -315,7 +315,12 @@ class TestRevolutAuthorization(TransactionCase):
 @tagged("post_install", "-at_install")
 class TestCashierRegisterLoad(TransactionCase):
     def test_cashier_loads_open_orders(self):
-        cashier = new_test_user(self.env, login="register_cashier", groups="base.group_user,point_of_sale.group_pos_user")
+        if "sale_order_count" not in self.env["pos.order"]._fields:
+            self.skipTest("Install pos_sale to exercise its Sales-only order field")
+        cashier = new_test_user(
+            self.env, login="register_cashier",
+            groups="base.group_user,point_of_sale.group_pos_user",
+        )
         config = self.env["pos.config"].create({"name": "Cashier register"})
         session = self.env["pos.session"].create({"config_id": config.id})
         config = config.with_user(cashier)
@@ -332,8 +337,17 @@ class TestCashierRegisterLoad(TransactionCase):
         self.assertNotIn("revolut_authorization_id", loaded)
         self.assertNotIn("revolut_external_refund_ids", loaded)
 
-        payment = config.env["pos.payment"]
-        names = payment._load_pos_data_fields(config.id)
+    def test_cashier_loads_only_readable_payment_fields(self):
+        cashier = new_test_user(
+            self.env, login="payment_cashier",
+            groups="base.group_user,point_of_sale.group_pos_user",
+        )
+        config = self.env["pos.config"].create({"name": "Cashier payments"})
+        payment = self.env["pos.payment"].with_user(cashier)
+        # Simulate an optional addon restricting an otherwise regular field.
+        with patch.object(payment._fields["revolut_order_id"], "groups", "base.group_system"):
+            names = payment._load_pos_data_fields(config.id)
+            self.assertNotIn("revolut_order_id", names)
         payment.check_field_access_rights("read", names)
         self.assertIn("payment_method_id", names)
         self.assertNotIn("revolut_operation_id", names)
