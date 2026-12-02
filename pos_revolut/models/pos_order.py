@@ -384,7 +384,40 @@ class PosOrder(models.Model):
             if {"uuid", "session_id", "company_id", "lines", "payment_ids"}.intersection(values):
                 ReturnAllocation(self.env).acquire_native_mutation(self, values)
             mutation.watch(self)
+            if values.get("state") == "cancel":
+                self._revolut_retire_draft_sale_tenders()
             return super().write(values)
+
+    def _revolut_retire_draft_sale_tenders(self):
+        # Both core POS and pos_self_order cancel before native removal. Check
+        # and retire the original tender under the draft's mutation locks.
+        for order in self.filtered(lambda order: order.state == "draft" and not order.is_refund):
+            tenders = order.payment_ids.filtered(
+                lambda payment: payment.payment_method_id.use_payment_terminal == "revolut"
+            )
+            if not tenders or order._revolut_return_source():
+                continue
+            order.config_id._check_revolut_register_access(session=order.session_id, order=order)
+            if order.payment_ids - tenders:
+                raise UserError(_("Resolve the other payment lines before removing this Revolut order."))
+            if order._revolut_has_exposure():
+                raise UserError(_("Reconcile the exposed Revolut operation before cancelling this order."))
+            tenders.unlink()
+
+    @api.model
+    def remove_from_ui(self, server_ids):
+        drafts = self.search([("id", "in", server_ids), ("state", "=", "draft")], order="id")
+        with self.env.cr.savepoint():
+            ReturnAllocation(self.env).acquire_native_mutation(drafts)
+            # Keep the cancelled sale and its retired tender UUIDs. Native POS
+            # removes other drafts and installed addons keep their notifications.
+            sales = drafts.filtered(lambda order: order.state == "draft" and not order.is_refund
+                and any(p.payment_method_id.use_payment_terminal == "revolut" for p in order.payment_ids)
+                and not order._revolut_return_source())
+            if sales:
+                sales.write({"state": "cancel"})
+            removed_ids = super().remove_from_ui(server_ids)
+            return list(dict.fromkeys(sales.ids + removed_ids))
 
     def unlink(self):
         self.check_access("unlink")

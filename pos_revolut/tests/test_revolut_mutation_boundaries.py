@@ -560,8 +560,71 @@ class TestRevolutMutationBoundaries(CommonPosTest):
                 payload = deepcopy(self.payload)
                 payload["uuid"] = str(uuid4())
                 payload["lines"][0][2]["uuid"] = str(uuid4())
-                payload["payment_ids"][0][2].update(uuid=str(uuid4()), payment_status="waiting")
+                tender_uuid = str(uuid4())
+                payload["payment_ids"][0][2].update(
+                    uuid=tender_uuid, payment_status="waiting", transaction_id=False,
+                )
                 order_id = self._rpc("pos.order", "create", [payload])
-                self._rpc("pos.order", method, args_for_id(order_id))
+                result = self._rpc("pos.order", method, args_for_id(order_id))
                 order = self.env["pos.order"].browse(order_id).exists()
-                self.assertTrue(not order or order.state == "cancel")
+                self.assertEqual(order.state, "cancel")
+                if method == "remove_from_ui":
+                    # pos_self_order can cancel before delegating to core POS.
+                    self.assertIn(result, ([], [order.id]))
+                    self.assertFalse(order.payment_ids)
+                    self.assertEqual(order.revolut_recovered_tenders[tender_uuid]["state"], "retired")
+                    self.assertFalse(self._rpc("pos.order", method, args_for_id(order_id)))
+
+    def test_removal_preserves_referenced_tender_and_rolls_back_batch(self):
+        order_ids = []
+        for reference in (False, self.PAYMENT_ID):
+            payload = self._order_payload(str(uuid4()), str(uuid4()))
+            payload.update(state="draft", user_id=self.cashier.id)
+            payload["payment_ids"][0][2].update(payment_status="waiting", transaction_id=reference)
+            order_ids.append(self._rpc("pos.order", "create", [payload]))
+        orders = self.env["pos.order"].browse(order_ids)
+        payments = orders.payment_ids
+        with TestCase.assertRaises(self, UserError):
+            self._rpc("pos.order", "remove_from_ui", [order_ids])
+        self.assertEqual(orders.mapped("state"), ["draft", "draft"])
+        self.assertEqual(orders.payment_ids, payments)
+        self.assertFalse(any(orders.mapped("revolut_recovered_tenders")))
+        self.assertEqual(orders[1].payment_ids.transaction_id, self.PAYMENT_ID)
+
+    def test_removal_preserves_mixed_tenders(self):
+        payload = deepcopy(self.payload)
+        payload["payment_ids"][0][2].update(payment_status="waiting", transaction_id=False, amount=6.17)
+        cash = dict(payload["payment_ids"][0][2], uuid=str(uuid4()),
+                    payment_method_id=self.cash_payment_method.id, payment_status=False)
+        payload["payment_ids"].append(Command.create(cash))
+        order = self.env["pos.order"].browse(self._rpc("pos.order", "create", [payload]))
+        payments = order.payment_ids
+        with TestCase.assertRaises(self, UserError):
+            self._rpc("pos.order", "remove_from_ui", [[order.id]])
+        self.assertEqual(order.state, "draft")
+        self.assertEqual(order.payment_ids, payments)
+        self.assertFalse(order.revolut_recovered_tenders)
+
+    def test_removal_requires_current_register_grant(self):
+        payload = deepcopy(self.payload)
+        payload["payment_ids"][0][2].update(payment_status="waiting", transaction_id=False)
+        order = self.env["pos.order"].browse(self._rpc("pos.order", "create", [payload]))
+        payments = order.payment_ids
+        order.config_id.sudo().write({"revolut_user_ids": [Command.unlink(self.cashier.id)]})
+        with TestCase.assertRaises(self, AccessError):
+            self._rpc("pos.order", "remove_from_ui", [[order.id]])
+        self.assertEqual(order.state, "draft")
+        self.assertEqual(order.payment_ids, payments)
+
+    def test_removal_preserves_uncertain_and_verified_operations(self):
+        for state in ("unresolved", "verified"):
+            with self.subTest(state=state):
+                order, operation = self._draft_with_operation(state=state)
+                payment = order.payment_ids
+                reference = payment.transaction_id
+                with TestCase.assertRaises(self, UserError):
+                    self._rpc("pos.order", "remove_from_ui", [[order.id]])
+                self.assertEqual(order.state, "draft")
+                self.assertEqual(order.payment_ids, payment)
+                self.assertEqual(payment.transaction_id, reference)
+                self.assertEqual(operation.state, state)
