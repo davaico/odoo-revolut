@@ -2,22 +2,39 @@
 
 Preserve financial records and their original Merchant access. Review changes between the starting and target versions. Never uninstall the addon or delete uncertain attempts to make an upgrade pass.
 
-## Upgrade procedure
+Before updating, inventory unresolved transactions, back up the database,
+filestore, addon and configuration, and verify restoration. Rehearse on a
+disposable copy with real provider traffic disabled. Keep POS activity and Odoo
+workers stopped during the maintenance window.
 
-1. Inventory unresolved payments, refunds, native returns and external refunds needing review. Plan recovery using their existing references.
-2. Back up the database, filestore, addon and configuration; securely preserve secret references. Verify restoration.
-3. Test on a disposable copy with real provider traffic disabled. Run relevant [historical upgrade tests](../CONTRIBUTING.md#choose-checks).
-4. Stop all workers for maintenance. Install the reviewed release, retaining any legacy bridge described below.
-5. Update with the service's configuration and environment:
+## Update to the optional Restaurant companion
+
+1. If standard Restaurant is installed in the database, put both matching
+   addon directories on `addons_path`, including for databases whose registers
+   are all in retail mode. Run the update and install the companion in the
+   same offline command:
 
    ```bash
    odoo --config /path/to/odoo.conf --database DATABASE_NAME \
-     --update pos_revolut --stop-after-init --no-http --workers=0
+     --update pos_revolut --init pos_revolut_restaurant_integration \
+     --stop-after-init --no-http --workers=0
    ```
 
-6. After success, restart and verify authorities, register grants, connection checks, scheduled actions and historical sales/returns. Reopen every POS browser.
+   If the companion is already installed, update both modules together with
+   `--update pos_revolut,pos_revolut_restaurant_integration`. On a database
+   without Restaurant, update only `pos_revolut`.
+2. Confirm the installed module versions, reload the POS assets, and check
+   the original register settings and financial references before reopening.
+   Existing orders and unresolved attempts retain their original identities.
+   If an update fails, keep POS activity stopped. Restore the matching
+   previous addon release, database and filestore together only while
+   financial activity is still stopped. Reconcile any later provider or
+   native financial operations before a restore.
 
-If updating fails, keep the service stopped. Preserve evidence and reconcile provider outcomes before rollback: restoring an older database could lose subsequent financial operations.
+The new companion uses a different technical name from the retired
+`pos_revolut_restaurant` bridge. On a supported direct upgrade from that
+historical release, keep the old bridge source available until its migration
+retires it, then remove the old source.
 
 ## Version-specific steps
 
@@ -66,3 +83,45 @@ Custom receipt screens were replaced by native POS receipts/invoices; financial 
 The internal refund-discovery evidence screen and user access were removed. Matched refunds remain in **Revolut Refunds**. Administrators investigate retained server evidence privately; do not restore broad access to merchant-wide observations.
 
 Missing or inconsistent evidence requires [reconciliation](user-guide.md#reconcile-an-uncertain-payment), not database edits or replacement financial operations.
+
+### Existing waiting refund recovery — 19.0.1.18.15
+
+This release changes manager recovery of an already-verified refund and its form action;
+there is no schema migration, credential rotation or automatic financial repair.
+Use the normal backup, stopped-worker module update and POS reopen procedure
+above. The addon update is necessary to load **Recover return** in the form.
+
+After checking the original refund's status, use **Recover return** to resume
+its original waiting tender. Review and validate the same return in POS, and
+explicitly complete any outstanding Cash portion. Recovery never issues another
+refund. Conflicting references or uncertain sibling allocations require review.
+
+Before rollout, rehearse on a backed-up database copy with Merchant HTTP
+blocked. Synthetic tests cannot establish the condition of a deployed database
+or physical device.
+
+Restore the complete pre-update database, filestore and addon together only
+while financial activity remains stopped. After new provider or native financial
+activity, reconcile first: reverting only the source code or restoring an older
+database can lose subsequent operations.
+
+### Combined V19 refund recovery and refresh — 19.0.1.18.16
+
+This release combines recovery of existing waiting refunds, restoration of
+verified refund references after native POS refresh, and the fixed Revolut
+integration partner metadata.
+
+Upgrade directly from `19.0.1.18.14` using the backup, stopped-worker module
+update and POS reopen procedure above. The module update loads the refund form
+action, and reopening POS loads the updated JavaScript. No schema migration,
+credential rotation or automatic historical-record repair is required. Payment
+and refund requests identify the integration as `davai-akae-integration`.
+
+Manager recovery reuses the original verified refund and waiting tender. POS
+validation restores verified refund references lost by native record loading,
+while retaining explicit Check status after an earlier restoration failure.
+Pending or unresolved refunds remain blocked, and Cash still requires explicit
+completion. Neither recovery path sends another charge or refund request.
+
+See [Release validation](validation.md) for test results and limitations.
+The rollback limits above continue to apply.

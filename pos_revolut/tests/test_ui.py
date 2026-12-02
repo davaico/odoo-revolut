@@ -12,7 +12,7 @@ from odoo.addons.point_of_sale.tests.test_frontend import (
 )
 from odoo.tests import tagged
 
-from .authorization_fixtures import install_zero_reports
+from .authorization_fixtures import create_legacy_pos_order, install_zero_reports
 from .test_revolut_terminal_tip import TerminalTipFixtures
 
 
@@ -95,171 +95,6 @@ class TestRevolutRetailPosStarts(TestPointOfSaleHttpCommon):
         self.main_pos_config.with_user(self.pos_user).open_ui()
 
         self.start_pos_tour("pos_revolut_retail_starts")
-
-
-@tagged("post_install", "-at_install", "pos_revolut_restaurant")
-class TestRevolutRestaurantPosStarts(TestPointOfSaleHttpCommon):
-    def test_restaurant_table_checkout_verifies_revolut_payment(self):
-        restaurant_module = self.env["ir.module.module"].search(
-            [("name", "=", "pos_restaurant")], limit=1
-        )
-        if restaurant_module.state != "installed":
-            self.skipTest("pos_restaurant is not installed in this test phase")
-        method = self.env["pos.payment.method"].create({
-            "name": "Revolut",
-            "journal_id": self.bank_journal.id,
-            "payment_method_type": "terminal",
-            "use_payment_terminal": "revolut",
-            "revolut_environment": "sandbox",
-            "revolut_location_id": TestRevolutManagerUi.LOCATION_ID,
-            "revolut_terminal_id": TestRevolutManagerUi.TERMINAL_ID,
-            "revolut_fulfilment_type": "eat_in",
-            "revolut_secret_reference": "ODOO_REVOLUT_SECRET_TEST_TERMINAL",
-        })
-        self.main_pos_config.sudo().write({
-            "revolut_user_ids": [Command.set((self.env.user | self.pos_user).ids)],
-        })
-        self.main_pos_config.write({
-            "module_pos_restaurant": True,
-            "payment_method_ids": [Command.link(method.id)],
-            "auto_validate_terminal_payment": True,
-            "tip_product_id": self.env["product.product"].create({
-                "name": "Verified terminal tip", "list_price": 0,
-                "taxes_id": [Command.clear()],
-            }).id,
-            "use_presets": True,
-            "default_preset_id": self.env.ref(
-                "pos_restaurant.pos_takein_preset"
-            ).id,
-            "available_preset_ids": [Command.link(self.env.ref(
-                "pos_restaurant.pos_takein_preset"
-            ).id)],
-        })
-        floor = self.env["restaurant.floor"].create({
-            "name": "Checkout Floor",
-            "pos_config_ids": [Command.link(self.main_pos_config.id)],
-        })
-        self.env["restaurant.table"].create({
-            "table_number": 1, "floor_id": floor.id, "seats": 2,
-        })
-        self.desk_pad.write({"list_price": 12.34, "taxes_id": [Command.clear()]})
-        self.main_pos_config.with_user(self.pos_user).open_ui()
-        self.main_pos_config.current_session_id.set_opening_control(0, "")
-        provider_order_id = "d40466e0-2188-41d0-bebb-aa3a930663a8"
-        provider_intent_id = "4ca74d24-7b42-451a-91fb-8aca308e2630"
-        provider_payment_id = "2c2f3842-c34d-4cc3-a0fc-9ae40b04dfbf"
-        calls = []
-
-        def response(payload):
-            result = Mock()
-            result.json.return_value = payload
-            return result
-
-        def request(http_method, url, **kwargs):
-            calls.append((http_method, url, kwargs))
-            if http_method == "GET" and url.endswith("/api/terminals"):
-                return response({"terminals": [{
-                    "id": TestRevolutManagerUi.TERMINAL_ID,
-                    "online": True, "operation_mode": "pos",
-                    "location_id": TestRevolutManagerUi.LOCATION_ID,
-                }]})
-            if http_method == "POST" and url.endswith("/api/orders"):
-                return response({"id": provider_order_id})
-            if http_method == "POST" and url.endswith("/payment-intents"):
-                return response({"id": provider_intent_id, "state": "pending"})
-            if http_method == "GET" and "/api/payment-intents/" in url:
-                return response({
-                    "id": provider_intent_id, "order_id": provider_order_id,
-                    "state": "completed", "payment_id": provider_payment_id,
-                })
-            if http_method == "GET" and "/api/payments/" in url:
-                return response({
-                    "id": provider_payment_id, "order_id": provider_order_id,
-                    "state": "captured", "amount": 1234,
-                    "currency": self.main_pos_config.currency_id.name,
-                })
-            raise AssertionError(f"Unexpected Revolut request: {http_method} {url}")
-
-        with patch(
-            "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
-            side_effect=request,
-        ) as provider:
-            install_zero_reports(self.env, provider)
-            self.start_pos_tour("pos_revolut_restaurant_checkout")
-
-        self.env.invalidate_all()
-        operation = self.env["pos.revolut.payment.operation"].search([
-            ("payment_method_id", "=", method.id),
-        ])
-        self.assertEqual(operation.state, "verified")
-        self.assertEqual(operation.pos_order_id.state, "paid")
-        self.assertEqual(operation.pos_order_id.table_id.table_number, 1)
-        posts = [call for call in calls if call[0] == "POST"]
-        self.assertEqual(len(posts), 2)
-        self.assertEqual(posts[0][2]["json"]["fulfilment_type"], "eat_in")
-
-    def test_restaurant_merge_and_transfer_preserve_revolut_order(self):
-        restaurant_module = self.env["ir.module.module"].search(
-            [("name", "=", "pos_restaurant")], limit=1
-        )
-        if restaurant_module.state != "installed":
-            self.skipTest("pos_restaurant is not installed in this test phase")
-        method = self.env["pos.payment.method"].create({
-            "name": "Revolut",
-            "journal_id": self.bank_journal.id,
-            "payment_method_type": "terminal",
-            "use_payment_terminal": "revolut",
-            "revolut_environment": "sandbox",
-            "revolut_location_id": TestRevolutManagerUi.LOCATION_ID,
-            "revolut_terminal_id": TestRevolutManagerUi.TERMINAL_ID,
-            "revolut_fulfilment_type": "eat_in",
-            "revolut_secret_reference": "ODOO_REVOLUT_SECRET_TEST_TERMINAL",
-        })
-        self.main_pos_config.sudo().write({
-            "revolut_user_ids": [Command.set((self.env.user | self.pos_user).ids)],
-        })
-        self.main_pos_config.write({
-            "module_pos_restaurant": True,
-            "payment_method_ids": [Command.link(method.id)],
-        })
-        floor = self.env["restaurant.floor"].create({
-            "name": "Guard Floor",
-            "pos_config_ids": [Command.link(self.main_pos_config.id)],
-        })
-        self.env["restaurant.table"].create({
-            "table_number": 1, "floor_id": floor.id, "seats": 2,
-        })
-        self.env["restaurant.table"].create({
-            "table_number": 2, "floor_id": floor.id, "seats": 2,
-        })
-        self.main_pos_config.with_user(self.pos_user).open_ui()
-        self.main_pos_config.current_session_id.set_opening_control(0, "")
-        self.start_pos_tour("pos_revolut_restaurant_guards")
-
-    def test_restaurant_pos_starts_with_addon_installed(self):
-        restaurant_module = self.env["ir.module.module"].search(
-            [("name", "=", "pos_restaurant")], limit=1
-        )
-        if restaurant_module.state != "installed":
-            self.skipTest("pos_restaurant is not installed in this test phase")
-
-        self.main_pos_config.write({"module_pos_restaurant": True})
-        floor = self.env["restaurant.floor"].create(
-            {
-                "name": "Acceptance Floor",
-                "pos_config_ids": [Command.link(self.main_pos_config.id)],
-            }
-        )
-        self.env["restaurant.table"].create(
-            {
-                "table_number": 1,
-                "floor_id": floor.id,
-                "seats": 2,
-            }
-        )
-        self.main_pos_config.with_user(self.pos_user).open_ui()
-
-        self.start_pos_tour("pos_revolut_restaurant_starts")
 
 
 @tagged("post_install", "-at_install")
@@ -567,17 +402,21 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
 
     def test_cash_and_bank_still_checkout_without_revolut_dispatch(self):
         self._configure_revolut_checkout(include_bank=True)
+        session = self.main_pos_config.current_session_id
+        legacy_order = create_legacy_pos_order(session)
         with patch(
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request"
         ) as request:
             self.start_pos_tour("pos_revolut_other_tenders_checkout")
 
         self.env.invalidate_all()
+        self.assertFalse(legacy_order.uuid)
         orders = self.env["pos.order"].search([
-            ("session_id", "=", self.main_pos_config.current_session_id.id),
+            ("session_id", "=", session.id),
             ("state", "=", "paid"),
         ])
         self.assertEqual(len(orders), 2)
+        self.assertTrue(all(orders.mapped("uuid")))
         self.assertEqual(
             {order.payment_ids.payment_method_id.name for order in orders},
             {"Cash", "Bank"},
@@ -1453,7 +1292,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
 
     REFUND_ID = "6c2f3842-c34d-4cc3-a0fc-9ae40b04dfbf"
 
-    def _run_full_refund(self, tour, outcome="completed", *, amount_minor=1234, next_sale=False):
+    def _run_full_refund(self, tour, outcome="completed", *, amount_minor=1234,
+                         next_sale=False, refund_parts=1):
         self._configure_revolut_checkout()
         calls = []
         refund_polls = 0
@@ -1463,6 +1303,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         sale_intent_id = self.INTENT_ID
         sale_payment_id = self.PAYMENT_ID
         sale_amount = amount_minor
+        refund_amount = amount_minor // refund_parts
+        refund_ids = [self.REFUND_ID, "6c2f3842-c34d-4cc3-a0fc-9ae40b04dfb0"][:refund_parts]
 
         def request(method, url, **kwargs):
             nonlocal refund_polls, sale_count, sale_order_id, sale_intent_id, sale_payment_id, sale_amount
@@ -1496,11 +1338,12 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                 })
             if method == "POST" and url.endswith("/refund"):
                 refund_posts.append(kwargs)
+                self.assertEqual(kwargs["json"]["amount"], refund_amount)
                 if outcome == "lost_response":
                     raise requests.ConnectionError("Refund accepted but response lost")
                 return self._response({
-                    "id": self.REFUND_ID, "state": "pending", "type": "refund",
-                    "amount": amount_minor, "currency": self.main_pos_config.currency_id.name,
+                    "id": refund_ids[len(refund_posts) - 1], "state": "pending", "type": "refund",
+                    "amount": refund_amount, "currency": self.main_pos_config.currency_id.name,
                     "related_order_id": self.ORDER_ID,
                 })
             if method == "GET" and url.endswith(f"/orders/{self.ORDER_ID}"):
@@ -1516,12 +1359,12 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                     "related_order_id": self.ORDER_ID,
                     "merchant_order_data": refund_posts[0]["json"]["merchant_order_data"],
                 }]})
-            if method == "GET" and url.endswith(f"/orders/{self.REFUND_ID}"):
+            if method == "GET" and any(url.endswith(f"/orders/{reference}") for reference in refund_ids):
                 refund_polls += 1
                 return self._response({
-                    "id": self.REFUND_ID, "type": "refund",
+                    "id": url.rsplit("/", 1)[-1], "type": "refund",
                     "state": "pending" if refund_polls < 3 else ("failed" if outcome == "failed" else "completed"),
-                    "amount": amount_minor, "currency": self.main_pos_config.currency_id.name,
+                    "amount": refund_amount, "currency": self.main_pos_config.currency_id.name,
                     "related_order_id": self.ORDER_ID,
                 })
             raise AssertionError(f"Unexpected Revolut request: {method} {url}")
@@ -1532,7 +1375,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         ) as provider:
             install_zero_reports(self.env, provider)
             self.start_pos_tour(tour, login="pos_admin")
-        self.assertEqual(len(refund_posts), 0 if outcome == "undispatched" else 1)
+        self.assertEqual(len(refund_posts), 0 if outcome == "undispatched" else refund_parts)
         self.assertEqual(sale_count, 2 if next_sale else 1)
         return calls
 
@@ -1648,6 +1491,31 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self.assertEqual(refunds.pos_payment_id.uuid, refunds.payment_line_uuid)
         self.assertEqual(refunds.pos_payment_id.transaction_id, self.REFUND_ID)
         self.assertEqual(refunds.pos_payment_id.payment_ref_no, self.REFUND_ID)
+
+    def test_completed_refund_native_refresh_recovers_without_second_refund(self):
+        self._run_full_refund("pos_revolut_refund_stale_native_recovery")
+        self.env.invalidate_all()
+        refunds = self.env["pos.revolut.refund.operation"].search([])
+        self.assertEqual(len(refunds), 1)
+        self.assertEqual(refunds.state, "verified")
+        self.assertEqual(refunds.pos_order_id.state, "paid")
+        self.assertEqual(refunds.pos_payment_id.payment_status, "done")
+        self.assertEqual(refunds.pos_payment_id.transaction_id, self.REFUND_ID)
+        self.assertEqual(refunds.pos_payment_id.payment_ref_no, self.REFUND_ID)
+
+    def test_two_completed_refunds_native_refresh_recovers_without_replay(self):
+        self._run_full_refund("pos_revolut_two_refunds_stale_native_recovery", refund_parts=2)
+        self.env.invalidate_all()
+        refunds = self.env["pos.revolut.refund.operation"].search([])
+        self.assertEqual(len(refunds), 2)
+        self.assertEqual(set(refunds.mapped("state")), {"verified"})
+        self.assertEqual(len(refunds.pos_order_id), 1)
+        self.assertEqual(refunds.pos_order_id.state, "paid")
+        self.assertEqual(len(refunds.pos_payment_id), 2)
+        for refund in refunds:
+            self.assertEqual(refund.pos_payment_id.payment_status, "done")
+            self.assertEqual(refund.pos_payment_id.transaction_id, refund.revolut_order_id)
+            self.assertEqual(refund.pos_payment_id.payment_ref_no, refund.revolut_order_id)
 
     def test_pending_refund_recovers_from_saved_return_without_browser_state(self):
         calls = self._run_full_refund("pos_revolut_pending_refund_server_recovery")
