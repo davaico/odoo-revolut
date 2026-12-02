@@ -388,17 +388,25 @@ class PosOrder(models.Model):
                 self._revolut_retire_draft_sale_tenders()
             return super().write(values)
 
+    def _revolut_draft_sale_tenders(self):
+        self.ensure_one()
+        if self.state != "draft" or self.is_refund or self._revolut_return_source():
+            return self.env["pos.payment"]
+        # A revoked grant can hide the payment line from the cashier. Identify
+        # the guarded orders independently, then enforce access as the caller.
+        return self.sudo().payment_ids.filtered(
+            lambda payment: payment.payment_method_id.use_payment_terminal == "revolut"
+        ).with_env(self.env)
+
     def _revolut_retire_draft_sale_tenders(self):
         # Both core POS and pos_self_order cancel before native removal. Check
         # and retire the original tender under the draft's mutation locks.
-        for order in self.filtered(lambda order: order.state == "draft" and not order.is_refund):
-            tenders = order.payment_ids.filtered(
-                lambda payment: payment.payment_method_id.use_payment_terminal == "revolut"
-            )
-            if not tenders or order._revolut_return_source():
+        for order in self:
+            tenders = order._revolut_draft_sale_tenders()
+            if not tenders:
                 continue
             order.config_id._check_revolut_register_access(session=order.session_id, order=order)
-            if order.payment_ids - tenders:
+            if order.sudo().payment_ids - tenders.sudo():
                 raise UserError(_("Resolve the other payment lines before removing this Revolut order."))
             if order._revolut_has_exposure():
                 raise UserError(_("Reconcile the exposed Revolut operation before cancelling this order."))
@@ -411,9 +419,7 @@ class PosOrder(models.Model):
             ReturnAllocation(self.env).acquire_native_mutation(drafts)
             # Keep the cancelled sale and its retired tender UUIDs. Native POS
             # removes other drafts and installed addons keep their notifications.
-            sales = drafts.filtered(lambda order: order.state == "draft" and not order.is_refund
-                and any(p.payment_method_id.use_payment_terminal == "revolut" for p in order.payment_ids)
-                and not order._revolut_return_source())
+            sales = drafts.filtered(lambda order: order._revolut_draft_sale_tenders())
             if sales:
                 sales.write({"state": "cancel"})
             removed_ids = super().remove_from_ui(server_ids)
