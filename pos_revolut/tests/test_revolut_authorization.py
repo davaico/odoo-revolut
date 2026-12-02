@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from odoo import Command
 from odoo.exceptions import AccessError
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
 
 from .authorization_fixtures import authorized_start, financial_posts, native_products
 
@@ -310,3 +310,31 @@ class TestRevolutAuthorization(TransactionCase):
             "GET", "POST", "POST", "GET", "GET", "POST", "GET", "GET",
         ])
         self.assertEqual(len(financial_posts(request)), 2)
+
+
+@tagged("post_install", "-at_install")
+class TestCashierRegisterLoad(TransactionCase):
+    def test_cashier_loads_open_orders(self):
+        cashier = new_test_user(self.env, login="register_cashier", groups="base.group_user,point_of_sale.group_pos_user")
+        config = self.env["pos.config"].create({"name": "Cashier register"})
+        session = self.env["pos.session"].create({"config_id": config.id})
+        config = config.with_user(cashier)
+        self.assertFalse(cashier.has_group("sales_team.group_sale_salesman"))
+        order = self.env["pos.order"].create({
+            "session_id": session.id,
+            "amount_total": 0, "amount_tax": 0, "amount_paid": 0, "amount_return": 0,
+        })
+        result = config.read_config_open_orders({"pos.order": [("id", "=", order.id)]}, {})
+        loaded, = result["dynamic_records"]["pos.order"]
+        self.assertEqual(loaded["id"], order.id)
+        self.assertIn("revolut_payable_target", loaded)
+        self.assertNotIn("sale_order_count", loaded)
+        self.assertNotIn("revolut_authorization_id", loaded)
+        self.assertNotIn("revolut_external_refund_ids", loaded)
+
+        payment = config.env["pos.payment"]
+        names = payment._load_pos_data_fields(config.id)
+        payment.check_field_access_rights("read", names)
+        self.assertIn("payment_method_id", names)
+        self.assertNotIn("revolut_operation_id", names)
+        self.assertNotIn("revolut_refund_operation_id", names)

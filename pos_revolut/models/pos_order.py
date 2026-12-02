@@ -177,7 +177,7 @@ class PosPayment(models.Model):
         # Native 18's [] loads every field. Operation models remain server-only;
         # exposing their unloaded relations makes native browser serialization
         # send False and attempt to detach immutable verified evidence.
-        names = super()._load_pos_data_fields(config_id) or list(self._fields)
+        names = super()._load_pos_data_fields(config_id) or self.check_field_access_rights("read", None)
         return [name for name in names
                 if name not in {"revolut_operation_id", "revolut_refund_operation_id"}]
 
