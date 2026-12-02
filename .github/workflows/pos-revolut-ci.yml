@@ -3,7 +3,7 @@ name: POS Revolut smoke tests
 on:
   push:
     branches: &version_branches [main, '18.0', '19.0']
-    paths: &smoke_paths
+    paths:
       - 'pos_revolut/**'
       - 'pos_revolut_restaurant_integration/**'
       - 'docker/**'
@@ -12,7 +12,6 @@ on:
       - '.github/workflows/pos-revolut-ci.yml'
   pull_request:
     branches: *version_branches
-    paths: *smoke_paths
 
 permissions:
   contents: read
