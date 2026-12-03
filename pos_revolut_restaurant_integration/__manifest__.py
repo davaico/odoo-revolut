@@ -1,6 +1,6 @@
 {
     "name": "POS Revolut Restaurant",
-    "version": "18.0.1.0.10",
+    "version": "18.0.1.0.11",
     "category": "Sales/Point of Sale",
     "summary": "Use Revolut terminal payments on Odoo Restaurant registers",
     "author": "Davai",

@@ -1,5 +1,7 @@
 # Upgrade POS Revolut on Odoo 18
 
+For the refund checkout update, upgrade `pos_revolut` and reload the POS in each open register. Keep the original credentials and the scheduled refund reconciliation job active so Odoo can follow pending refunds after closing.
+
 These steps cover Odoo 18 Community and Enterprise, including Odoo.sh. The
 `18.0.1.0.8` update adds administrator-managed Database credentials, Odoo.sh
 stage and neutralization safeguards, and clearer Payment Method configuration.

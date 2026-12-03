@@ -1738,7 +1738,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                 if outcome == "lost_response":
                     raise requests.ConnectionError("Refund accepted but response lost")
                 return self._response({
-                    "id": refund_ids[len(refund_posts) - 1], "state": "pending", "type": "refund",
+                    "id": refund_ids[len(refund_posts) - 1], "type": "refund",
+                    "state": "processing" if outcome == "processing" else "pending",
                     "amount": expected_refund, "currency": self.main_pos_config.currency_id.name,
                     "related_order_id": self.ORDER_ID,
                 })
@@ -1759,7 +1760,9 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                 refund_polls += 1
                 return self._response({
                     "id": url.rsplit("/", 1)[-1], "type": "refund",
-                    "state": "pending" if refund_polls < 3 else ("failed" if outcome == "failed" else "completed"),
+                    "state": ("processing" if outcome == "processing" else
+                              "pending" if refund_polls < 3 else
+                              "failed" if outcome == "failed" else "completed"),
                     "amount": expected_refund, "currency": self.main_pos_config.currency_id.name,
                     "related_order_id": self.ORDER_ID,
                 })
@@ -1878,6 +1881,37 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self.assertEqual(refunds.pos_payment_id.uuid, refunds.payment_line_uuid)
         self.assertEqual(refunds.pos_payment_id.transaction_id, self.REFUND_ID)
         self.assertEqual(refunds.pos_payment_id.payment_ref_no, self.REFUND_ID)
+
+    def test_completed_refund_automatically_finishes_with_sale_auto_validation_disabled(self):
+        self._run_full_refund("pos_revolut_submitted_refund_checkout")
+        self.env.invalidate_all()
+        refund = self.env["pos.revolut.refund.operation"].search([("revolut_order_id", "=", self.REFUND_ID)])
+        self.assertEqual(refund.state, "verified")
+        self.assertEqual(refund.pos_order_id.state, "paid")
+
+    def test_refund_closing_preview_flushes_unsynced_invoice_request(self):
+        self._run_full_refund("pos_revolut_refund_closing_preview", "processing")
+        self.env.invalidate_all()
+        refund = self.env["pos.revolut.refund.operation"].search([("revolut_order_id", "=", self.REFUND_ID)])
+        order = self.env["pos.order"].search([("uuid", "=", refund.order_uuid)])
+        self.assertTrue(order.to_invoice)
+        self.assertFalse(order.partner_id)
+        self.assertEqual(order.state, "draft")
+        self.assertEqual(refund.state, "pending")
+
+    def test_processing_refund_automatically_finishes_with_sale_auto_validation_disabled(self):
+        self._run_full_refund("pos_revolut_submitted_refund_checkout", "processing")
+        self.env.invalidate_all()
+        refund = self.env["pos.revolut.refund.operation"].search([("revolut_order_id", "=", self.REFUND_ID)])
+        self.assertEqual(len(refund), 1)
+        self.assertEqual(refund.state, "pending")
+        self.assertEqual(refund.provider_state, "processing")
+        self.assertFalse(refund.verified_at)
+        self.assertEqual(refund.pos_order_id.state, "paid")
+        self.assertEqual(refund.pos_order_id.uuid, refund.order_uuid)
+        self.assertEqual(refund.pos_payment_id.uuid, refund.payment_line_uuid)
+        self.assertEqual(refund.pos_payment_id.transaction_id, self.REFUND_ID)
+        self.assertEqual(refund.pos_payment_id.payment_ref_no, self.REFUND_ID)
 
     def test_completed_refund_recovers_from_saved_return_without_browser_state(self):
         self._run_full_refund("pos_revolut_refund_server_recovery")

@@ -1,12 +1,13 @@
 """Session closure must preserve outstanding native refund settlement."""
 
 from copy import deepcopy
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
-from odoo import Command
+from odoo import Command, fields
 from odoo.addons.point_of_sale.tests.common import TestPointOfSaleCommon
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests.common import tagged
 
 from .authorization_fixtures import create_legacy_pos_order
@@ -71,10 +72,10 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
             amount=-12.34, transaction_id=False, payment_status="waiting",
         )
 
-    def _refund(self, state="pending", *, external=False):
+    def _refund(self, state="pending", *, external=False, amount_minor=1234):
         values = {
             "original_operation_id": self.source.id, "pos_session_id": self.session.id,
-            "amount": 12.34, "amount_minor": 1234,
+            "amount": amount_minor / 100, "amount_minor": amount_minor,
             "currency_id": self.session.currency_id.id, "state": state,
         }
         if external:
@@ -118,7 +119,7 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
         self.assertEqual(self.session.state, "opened")
         self.request.assert_not_called()
 
-    def _save_verified_return(self, refund, *, draft=False):
+    def _save_return(self, refund, *, draft=False):
         payload = deepcopy(self.payload)
         payload["state"] = "draft" if draft else "paid"
         payload["payment_ids"][0][2].update(
@@ -131,11 +132,109 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
 
     def test_completed_refund_on_unfinalized_return_blocks_session_closing(self):
         refund = self._refund("verified")
-        order = self._save_verified_return(refund, draft=True)
+        order = self._save_return(refund, draft=True)
         self.assertEqual(order.state, "draft")
         self.assertEqual(refund.pos_payment_id, order.payment_ids)
         with self.assertRaisesRegex(UserError, "refund"):
             self._close()
+        self.assertEqual(self.session.state, "opened")
+        self.request.assert_not_called()
+
+    def test_processing_refund_allows_closing_only_after_native_validation(self):
+        # A processing response retained by an older installation has no
+        # posting marker. Recover it using the same payment and provider ID.
+        refund = self._refund()
+        refund.write({"provider_state": "processing", "revolut_order_id": str(uuid4())})
+        self.assertTrue(refund._snapshot()["submitted"])
+        with self.assertRaisesRegex(UserError, "refund"):
+            self._close()
+        order = self._save_return(refund, draft=True)
+        self.assertEqual(order.state, "draft")
+        self.assertFalse(refund.posted_while_processing)
+        with self.assertRaisesRegex(UserError, "refund"):
+            self._close()
+
+        # POS sends deltas for the previously saved return and tender.
+        self.payload.update(id=order.id, lines=[], payment_ids=[
+            Command.update(order.payment_ids.id, {"uuid": refund.payment_line_uuid}),
+        ])
+        self.assertEqual(self._save_return(refund), order)
+        self.assertTrue(refund.posted_while_processing)
+        self.assertEqual(refund.pos_payment_id, order.payment_ids)
+        self.assertEqual(refund.state, "pending")
+        self.assertFalse(refund.verified_at)
+        # Background checks may lose connectivity after native validation.
+        refund.write({"state": "unresolved", "local_outcome": "interrupted"})
+        closed = self._rpc_refund(self.manager, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertTrue(closed["successful"], closed)
+        self.assertEqual(self.session.state, "closed")
+        self.request.assert_not_called()
+
+    def test_unmatched_processing_evidence_cannot_validate_return(self):
+        refund = self._refund()
+        provider_id = str(uuid4())
+        for state, provider_state, reference in [
+            ("pending", "processing", False),
+            ("pending", "pending", provider_id),
+            ("unresolved", "processing", provider_id),
+            ("pending", "cancelled", provider_id),
+        ]:
+            with self.subTest(state=state, provider_state=provider_state, reference=reference):
+                refund.write({"state": state, "provider_state": provider_state, "revolut_order_id": reference})
+                self.assertFalse(refund._snapshot()["submitted"])
+                with self.assertRaises(UserError):
+                    self._save_return(refund)
+                with self.assertRaises(UserError):
+                    self._close()
+        self.request.assert_not_called()
+
+    def test_employee_closes_saved_accepted_return_from_another_user(self):
+        draft = deepcopy(self.payload)
+        draft.update(state="draft", amount_paid=0)
+        self._rpc_refund(self.manager, "pos.order", "sync_from_ui", [[draft]])
+        refund = self._refund()
+        refund.write({"provider_state": "processing", "revolut_order_id": str(uuid4())})
+        employee = self._mutation_actor(manager=False)
+        self.assertFalse(employee.has_group("point_of_sale.group_pos_manager"))
+        self.pos_config.write({"revolut_user_ids": [Command.unlink(employee.id)]})
+        with self.assertRaises(AccessError):
+            self._rpc_refund(employee, "pos.session", "get_closing_control_data", [[self.session.id]])
+        self.assertFalse(refund.posted_while_processing)
+        self.pos_config.write({"revolut_user_ids": [Command.link(employee.id)]})
+        self._rpc_refund(employee, "pos.session", "get_closing_control_data", [[self.session.id]])
+        self.assertTrue(refund.posted_while_processing)
+        self.assertEqual(refund.pos_order_id.state, "paid")
+        self.assertEqual(refund.pos_payment_id.transaction_id, refund.revolut_order_id)
+        closed = self._rpc_refund(employee, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertTrue(closed["successful"], closed)
+        self.assertEqual(self.session.state, "closed")
+        self.assertEqual(refund.state, "pending")
+        self.request.assert_not_called()
+
+    def test_employee_closing_leaves_an_unfinished_split_return_in_draft(self):
+        draft = deepcopy(self.payload)
+        draft.update(state="draft", amount_paid=0)
+        draft["payment_ids"][0][2]["amount"] = -6.17
+        self._rpc_refund(self.manager, "pos.order", "sync_from_ui", [[draft]])
+        refund = self._refund(amount_minor=617)
+        refund.write({"provider_state": "processing", "revolut_order_id": str(uuid4())})
+        employee = self._mutation_actor(manager=False)
+        closed = self._rpc_refund(employee, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertFalse(closed["successful"])
+        self.assertFalse(refund.posted_while_processing)
+        self.assertEqual(self.session.state, "opened")
+        self.request.assert_not_called()
+
+    def test_employee_closing_leaves_invoice_without_customer_in_draft(self):
+        draft = deepcopy(self.payload)
+        draft.update(state="draft", amount_paid=0, to_invoice=True, partner_id=False)
+        self._rpc_refund(self.manager, "pos.order", "sync_from_ui", [[draft]])
+        refund = self._refund()
+        refund.write({"provider_state": "processing", "revolut_order_id": str(uuid4())})
+        employee = self._mutation_actor(manager=False)
+        closed = self._rpc_refund(employee, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertFalse(closed["successful"])
+        self.assertFalse(refund.posted_while_processing)
         self.assertEqual(self.session.state, "opened")
         self.request.assert_not_called()
 
@@ -147,7 +246,7 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
             self._close()
         self.assertEqual(self.session.state, "opened")
 
-        order = self._save_verified_return(refund)
+        order = self._save_return(refund)
         self.assertEqual(order.state, "paid")
         self.assertEqual(refund.pos_order_id, order)
         self.assertEqual(refund.pos_payment_id, order.payment_ids)
@@ -186,7 +285,7 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
 
     def test_historical_refund_on_recovered_draft_blocks_current_session_closing(self):
         refund, historical_session = self._rollover_historical_refund()
-        order = self._save_verified_return(refund, draft=True)
+        order = self._save_return(refund, draft=True)
         self.assertEqual(order.session_id, self.session)
         self.assertEqual(refund.pos_session_id, historical_session)
         with self.assertRaisesRegex(UserError, "refund"):
@@ -197,10 +296,70 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
 
     def test_historical_refund_on_finalized_return_allows_current_session_closing(self):
         refund, historical_session = self._rollover_historical_refund()
-        order = self._save_verified_return(refund)
+        order = self._save_return(refund)
         self.assertEqual(order.session_id, self.session)
         self.assertEqual(refund.pos_session_id, historical_session)
         self._close()
         self.assertEqual(self.session.state, "closing_control")
         self.assertEqual(refund.pos_session_id, historical_session)
         self.request.assert_not_called()
+
+    def _check_post_close_settlement(self, final_state):
+        self.registry.enter_test_mode(self.cr)
+        self.addCleanup(self.registry.leave_test_mode)
+        now = datetime(1990, 1, 1, 12)
+        clock = self.enterContext(patch.object(fields.Datetime, "now", return_value=now))
+        refund = self._refund()
+        reference = str(uuid4())
+        refund.write({"provider_state": "processing", "revolut_order_id": reference,
+                      "next_reconcile_at": now})
+        order = self._save_return(refund)
+        self.assertTrue(refund.posted_while_processing)
+        payment = refund.pos_payment_id
+        self._close("closed")
+        # Isolate the existing-refund job from the separate external discovery job.
+        self.enterContext(patch.object(type(refund), "_cron_discover_external_refunds"))
+        detail = {
+            "id": reference, "type": "refund", "related_order_id": self.source.revolut_order_id,
+            "amount": refund.amount_minor, "currency": refund.currency_id.name, "state": "processing",
+        }
+        observe = self.enterContext(patch.object(
+            type(self.revolut_method), "_revolut_api_request", return_value=detail,
+        ))
+        self.env.flush_all()
+        refund._cron_reconcile_refunds(batch_size=1)
+        self.env.invalidate_all()
+        self.assertEqual(refund.state, "pending")
+        self.assertFalse(refund.verified_at)
+        self.assertGreater(refund.next_reconcile_at, now)
+        self.assertEqual(refund.native_completion_label, "Native return completed — awaiting refund settlement")
+        clock.return_value = now + timedelta(days=5)
+        detail["state"] = final_state
+        refund._cron_reconcile_refunds(batch_size=1)
+        self.env.invalidate_all()
+        refund._cron_reconcile_refunds(batch_size=1)
+        self.assertEqual([call.args[1:] for call in observe.call_args_list],
+                         [("GET", f"/api/orders/{reference}")] * 2)
+        self.assertEqual(refund.state, "verified" if final_state == "completed" else "failed")
+        self.assertEqual(bool(refund.verified_at), final_state == "completed")
+        self.assertEqual(refund.provider_state, final_state)
+        self.assertFalse(refund.next_reconcile_at)
+        self.assertEqual(refund.pos_order_id, order)
+        self.assertEqual(refund.pos_payment_id, payment)
+        self.assertEqual(refund.revolut_order_id, reference)
+        self.assertEqual(order.state, "paid")
+        self.assertEqual(self.session.state, "closed")
+        order.with_user(self.manager)._check_revolut_order()
+        manager_refund = refund.with_user(self.manager)
+        self.assertEqual(manager_refund.native_completion_label, "Native return completed"
+                         if final_state == "completed" else "Refund settlement failed — manager review required")
+        self.request.assert_not_called()
+
+    def test_cron_confirms_posted_return_after_session_close(self):
+        self._check_post_close_settlement("completed")
+
+    def test_cron_flags_failed_posted_return_after_session_close(self):
+        self._check_post_close_settlement("failed")
+
+    def test_cron_flags_cancelled_posted_return_after_session_close(self):
+        self._check_post_close_settlement("cancelled")
