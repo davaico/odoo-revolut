@@ -13,6 +13,15 @@ export function isRevolutRefund(line) {
     return isRevolut(line) && (line.amount < 0 || line.pos_order_id?.isRefund);
 }
 
+export function isSubmittedRefund(line, snapshot = line.uiState?.revolutSnapshot) {
+    return isRevolutRefund(line) && snapshot?.submitted === true &&
+        snapshot.state === "pending" && Boolean(snapshot.order_id && snapshot.payment_id);
+}
+
+export function canCompleteRevolutTender(line, snapshot = line.uiState?.revolutSnapshot) {
+    return snapshot?.state === "verified" || isSubmittedRefund(line, snapshot);
+}
+
 function financialStartMayHaveOccurred(line) {
     const state = line.uiState || {};
     return Boolean(state.revolutStarted || state.revolutStarting ||
@@ -35,7 +44,8 @@ export function paymentActions(line) {
     const refundStarted = refund && financialStartMayHaveOccurred(line);
     const unstartedRefund = refund && !refundStarted;
     const failedRefund = refund && state.revolutSnapshot?.state === "failed";
-    const awaitingCheckout = state.revolutSnapshot?.state === "verified" &&
+    const checkoutReady = canCompleteRevolutTender(line);
+    const awaitingCheckout = checkoutReady &&
         state.revolutCheckoutRestored !== true;
     const locked = state.revolutDiscovering ||
         (!unstartedRefund && !failedRefund && !state.revolutSelectingAllocation &&
@@ -44,14 +54,14 @@ export function paymentActions(line) {
             (state.revolutUndispatched !== true && line.getPaymentStatus() === "waiting")));
     const reconcile = (state.revolutDiscovering || !unstartedRefund) &&
         !failedRefund && (locked || refund) &&
-        state.revolutSnapshot?.state !== "verified";
+        !checkoutReady;
     const retrySafe = !state.revolutDiscovering && !state.revolutRecoveredRetired &&
         (state.revolutSnapshot?.retry_safe === true ||
             (state.revolutUndispatched === true && !financialStartMayHaveOccurred(line)));
     return {
         canEditAmount: !locked && !failedRefund,
         canDelete: !locked,
-        shouldCancelBeforeDelete: locked && state.revolutSnapshot?.state !== "verified",
+        shouldCancelBeforeDelete: locked && !checkoutReady,
         blocksCheckout: reconcile || failedRefund || awaitingCheckout,
         blocksAlternativeTender: reconcile || awaitingCheckout,
         hasExposure: locked || state.revolutStarting || Boolean(line.transaction_id) ||
@@ -78,8 +88,11 @@ export function orderActions(order) {
 
 export function paymentOutcome(line) {
     const snapshot = line.uiState?.revolutSnapshot;
-    if (snapshot?.state === "verified") {
-        return line.uiState.revolutCheckoutRestored === true ? "verified" : "checkout_restore_failed";
+    if (canCompleteRevolutTender(line)) {
+        if (line.uiState.revolutCheckoutRestored !== true) {
+            return "checkout_restore_failed";
+        }
+        return isSubmittedRefund(line) ? "submitted" : "verified";
     }
     if (isRevolutRefund(line)) {
         return line.uiState?.revolutLocalOutcome || snapshot?.local_outcome || snapshot?.state;
@@ -91,7 +104,7 @@ export function paymentOutcome(line) {
 
 function invalidateRefundCheckout(line) {
     const verified = line.uiState.revolutSnapshot;
-    if (isRevolutRefund(line) && verified?.state === "verified" && verified.payment_id &&
+    if (isRevolutRefund(line) && canCompleteRevolutTender(line) && verified.payment_id &&
         (line.transaction_id !== verified.payment_id || line.payment_ref_no !== verified.order_id)) {
         line.uiState.revolutCheckoutRestored = false;
     }
@@ -120,7 +133,7 @@ export function restorePaymentLine(line) {
     if (isRevolut(line) &&
         (started || line.uiState.revolutUndispatched) &&
         (line.getPaymentStatus() !== "done" ||
-            (line.uiState.revolutSnapshot?.state === "verified" &&
+            (canCompleteRevolutTender(line) &&
                 line.uiState.revolutCheckoutRestored !== true))) {
         line.setPaymentStatus("retry");
     }
@@ -129,7 +142,7 @@ export function restorePaymentLine(line) {
 
 function restoreRefundTarget(line) {
     const result = line.uiState.revolutSnapshot;
-    if (isRevolutRefund(line) && result?.state === "verified" &&
+    if (isRevolutRefund(line) && canCompleteRevolutTender(line) &&
         Number.isSafeInteger(result.return_total_minor) && result.return_total_minor > 0) {
         // Use the server-checked total even before native draft sync. Native
         // cash rounding can differ; settlement still validates the return.
@@ -140,7 +153,7 @@ function restoreRefundTarget(line) {
 }
 
 export function paymentResponseSuccessful(line, successful) {
-    return isRevolut(line) ? line.uiState.revolutSnapshot?.state === "verified" &&
+    return isRevolut(line) ? canCompleteRevolutTender(line) &&
         line.uiState.revolutCheckoutRestored === true : successful;
 }
 
@@ -203,10 +216,13 @@ export class RevolutPaymentState {
                 return;
             }
             this.remember(line, result);
-            if (line.uiState.revolutSnapshot.state === "verified") {
+            if (canCompleteRevolutTender(line)) {
                 await this.setVerified(line);
                 line.handlePaymentResponse(true);
+            } else {
+                line.handlePaymentResponse(false);
             }
+            return true;
         } catch {
             // Offline or unauthorized reads cannot establish absence or
             // unlock a saved waiting line or its surviving references.
@@ -295,7 +311,7 @@ export class RevolutPaymentState {
         const screenRequest = owner.screenRequest;
         line.setPaymentStatus("waitingCancel");
         const safe = await this.cancel(order, line);
-        if (line.uiState.revolutSnapshot?.state === "verified") {
+        if (canCompleteRevolutTender(line)) {
             line.setPaymentStatus(paymentResponseSuccessful(line, true) ? "done" : "retry");
             if (!screenRequest && !owner.screenRequest && paymentResponseSuccessful(line, true)) {
                 await resume();
@@ -344,7 +360,7 @@ export class RevolutPaymentState {
                 this.showError(line, "retired_recovered");
                 return false;
             }
-            if (line.uiState.revolutSnapshot?.state === "verified") {
+            if (canCompleteRevolutTender(line)) {
                 line.uiState.revolutDiscovering = false;
                 return await this.setVerified(line);
             }
@@ -376,7 +392,7 @@ export class RevolutPaymentState {
                 this.remember(line, result);
             }
             if (owner.cancelDiscovery) {
-                if (result?.state === "verified") {
+                if (result && canCompleteRevolutTender(line, result)) {
                     return await this.setVerified(line);
                 }
                 if (!started && !result) {
@@ -593,7 +609,7 @@ export class RevolutPaymentState {
             } else if (!result?.operation_id) {
                 this.showError(line, "interrupted");
                 return false;
-            } else if (result.state !== "verified" && !result.retry_safe) {
+            } else if (!canCompleteRevolutTender(line, result) && !result.retry_safe) {
                 line.uiState.revolutDiscovering = false;
                 line.uiState.revolutOperationId = result.operation_id;
                 result = await this.clock.before(this.operationCall(pollMethod, order, line), deadline);
@@ -605,7 +621,7 @@ export class RevolutPaymentState {
                     await this.clock.before(owner.cancellation, deadline);
                 }
                 result = line.uiState.revolutSnapshot;
-                if (result.state === "verified") {
+                if (canCompleteRevolutTender(line, result)) {
                     return await this.setVerified(line);
                 }
                 const deferredObservation = !refund && result.state === "unresolved" &&
@@ -624,7 +640,7 @@ export class RevolutPaymentState {
             }
             throw new ForegroundTimeout();
         } catch (error) {
-            if (line.uiState.revolutSnapshot?.state === "verified") {
+            if (canCompleteRevolutTender(line)) {
                 return await this.setVerified(line);
             }
             if (error?.data?.name === "odoo.exceptions.AccessError") {
@@ -746,6 +762,8 @@ export class RevolutPaymentState {
     remember(line, result) {
         const previous = line.uiState.revolutSnapshot;
         if (previous?.state === "verified" ||
+            (isRevolutRefund(line) && previous?.state === "failed" &&
+                previous.operation_id === result.operation_id) ||
             (previous?.operation_id === result.operation_id && previous.retry_safe &&
                 !result.retry_safe && result.state !== "verified") ||
             (previous?.operation_id && previous.operation_id !== result.operation_id &&
@@ -799,7 +817,7 @@ export class RevolutPaymentState {
     }
 
     async cancelDiscovered({ order, line }) {
-        if (line.uiState.revolutSnapshot?.state === "verified") {
+        if (canCompleteRevolutTender(line)) {
             await this.setVerified(line);
             return false;
         }
@@ -881,7 +899,7 @@ export class RevolutPaymentState {
                 result.local_outcome || result.state);
             return result.retry_safe === true;
         } catch (error) {
-            if (line.uiState.revolutSnapshot?.state === "verified") {
+            if (canCompleteRevolutTender(line)) {
                 if (await this.setVerified(line)) {
                     line.setPaymentStatus("done");
                 }
@@ -893,7 +911,7 @@ export class RevolutPaymentState {
     }
 
     showError(line, outcome) {
-        if (line.uiState.revolutSnapshot?.state === "verified") {
+        if (canCompleteRevolutTender(line)) {
             return;
         }
         if (["interrupted", "timed_out"].includes(outcome)) {

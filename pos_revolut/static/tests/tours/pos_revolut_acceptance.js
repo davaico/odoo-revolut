@@ -570,6 +570,18 @@ registry.category("web_tour.tours").add("pos_revolut_full_refund", {
     ].flat(),
 });
 
+registry.category("web_tour.tours").add("pos_revolut_submitted_refund_checkout", {
+    steps: () => {
+        const steps = registry.category("web_tour.tours").get("pos_revolut_full_refund").steps();
+        const confirm = steps.find((step) => step.trigger === ".revolut-refund-confirm");
+        confirm.run = function () {
+            window.posmodel.config.auto_validate_terminal_payment = false;
+            this.anchor.click();
+        };
+        return steps.filter((step) => !step.trigger?.includes("Refund in process"));
+    },
+});
+
 registry.category("web_tour.tours").add("pos_revolut_refund_reload", {
     steps: () => [
         ...revolutCheckoutSteps(),

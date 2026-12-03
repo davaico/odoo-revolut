@@ -43,6 +43,10 @@
         </Dialog>
     </t>
     <t t-name="pos_revolut.PaymentScreenPaymentLines" t-inherit="point_of_sale.PaymentScreenPaymentLines" t-inherit-mode="extension">
+        <xpath expr="//t[@t-elif=&quot;line.payment_status == 'done'&quot;]/div[hasclass('electronic_status')]/t[@t-else]" position="replace">
+            <t t-elif="this.isSubmittedRefund(line)">Refund submitted — awaiting settlement</t>
+            <t t-else="">Refund Successful</t>
+        </xpath>
         <xpath expr="//t[@t-if=&quot;line.payment_status == 'pending'&quot;]/div[hasclass('send_payment_request')]" position="replace">
             <button type="button" class="button send_payment_request btn btn-primary highlight" title="Send Payment Request" t-on-click="() => this.props.sendPaymentRequest(line)">Send</button>
         </xpath>

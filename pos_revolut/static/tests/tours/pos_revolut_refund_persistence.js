@@ -150,7 +150,9 @@ registry.category("web_tour.tours").add("pos_revolut_refund_server_recovery", {
             content: "Leave the completed refund as an unfinished native return",
             trigger: ".payment-screen",
             run() {
-                window.posmodel.config.auto_validate_terminal_payment = false;
+                // Interrupt this fixture between provider acceptance and native posting.
+                // Reload below restores the actual order model and checkout behavior.
+                window.posmodel.getOrder().isPaid = () => false;
             },
         },
         PaymentScreen.clickPaymentMethod("Revolut"),
@@ -202,6 +204,23 @@ registry.category("web_tour.tours").add("pos_revolut_refund_server_recovery", {
             },
         },
     ].flat(),
+});
+
+registry.category("web_tour.tours").add("pos_revolut_refund_closing_preview", {
+    steps: () => {
+        const steps = registry.category("web_tour.tours").get("pos_revolut_refund_server_recovery").steps();
+        const forget = steps.findIndex((step) => step.content?.startsWith("Forget browser data after completion"));
+        return [...steps.slice(0, forget), {
+            content: "Closing preview saves the invoice selection before posting a refund",
+            trigger: ".payment-screen .electronic_status:contains('Refund submitted')",
+            async run() {
+                const pos = window.posmodel;
+                const order = pos.getOrder();
+                order.setToInvoice(true);
+                await pos.getClosePosInfo();
+            },
+        }];
+    },
 });
 
 registry.category("web_tour.tours").add("pos_revolut_pending_refund_server_recovery", {

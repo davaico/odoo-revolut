@@ -1,5 +1,7 @@
 # Upgrade POS Revolut
 
+For the refund checkout update, upgrade `pos_revolut` and reload the POS in each open register. Keep the original credentials and the scheduled refund reconciliation job active so Odoo can follow pending refunds after closing.
+
 Preserve financial records and their original Merchant access. Review changes between the starting and target versions. Never uninstall the addon or delete uncertain attempts to make an upgrade pass.
 
 Before updating, inventory unresolved transactions, back up the database,

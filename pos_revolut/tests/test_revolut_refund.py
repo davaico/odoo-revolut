@@ -711,7 +711,7 @@ class TestRevolutRefund(CommonPosTest):
             self.request.side_effect = [
                 self._response(id=source.revolut_order_id, state="completed", amount=617,
                                currency=self.session.currency_id.name, refunded_amount=0),
-                self._refund_response("processing", amount=617, source=source),
+                self._refund_response("pending", amount=617, source=source),
             ]
             started = self._rpc_refund(manager, "pos.payment.method", "revolut_start_refund", [
                 [self.revolut_method.id], self.session.id, self.payload["uuid"], payment["uuid"],
@@ -1516,6 +1516,50 @@ class TestRevolutRefund(CommonPosTest):
         order = self.env["pos.order"].browse(next(item["id"] for item in saved["pos.order"] if item["uuid"] == self.payload["uuid"]))
         self.assertEqual(order.state, "paid")
         self.assertEqual(set(order.payment_ids.revolut_refund_operation_id.ids), {first["operation_id"], retried["operation_id"]})
+
+    def test_manager_can_replace_submitted_draft_tender_only_after_definitive_failure(self):
+        manager = self._mutation_actor()
+        original = self._response(id=self.source.revolut_order_id, state="completed",
+                                  amount=1234, currency=self.session.currency_id.name, refunded_amount=0)
+        self.request.side_effect = [original, self._refund_response("processing")]
+        started = self._rpc_start_refund(manager)
+        refund = self.env["pos.revolut.refund.operation"].browse(started["operation_id"])
+        order = self.env["pos.order"].browse(self.payload["id"])
+        first = self.payload["payment_ids"][0][2]
+        first.update(payment_status="done", transaction_id=self.refund_id)
+        draft = dict(deepcopy(self.payload), state="draft")
+        self._rpc_refund(manager, "pos.order", "sync_from_ui", [[draft]])
+        self.assertEqual(order.payment_ids.revolut_refund_operation_id, refund)
+        self.assertFalse(refund.pos_payment_id)
+        self.assertFalse(refund.posted_while_processing)
+        with self.assertRaises(UserError):
+            self._rpc_refund(manager, "pos.payment", "unlink", [order.payment_ids.ids])
+
+        self.request.side_effect = [self._refund_response("cancelled")]
+        self.assertEqual(self._poll(started)["state"], "failed")
+        self.env.invalidate_all()
+        with self.assertRaises(UserError):
+            self._rpc_refund(manager, "pos.order", "sync_from_ui", [[deepcopy(self.payload)]])
+        self.assertEqual(order.state, "draft")
+        failed_reference = self.refund_id
+        self.refund_id = str(uuid4())
+        replacement = dict(first, uuid=str(uuid4()), transaction_id=False, payment_status="waiting")
+        revised = dict(deepcopy(self.payload), state="draft", lines=[], user_id=manager.id,
+                       payment_ids=[Command.unlink(order.payment_ids.id), Command.create(replacement)])
+        self._rpc_refund(manager, "pos.order", "sync_from_ui", [[revised]])
+        self.assertEqual(order.payment_ids.uuid, replacement["uuid"])
+        self.payload["payment_ids"] = [Command.update(order.payment_ids.id, replacement)]
+        self.request.side_effect = [original, self._refund_response("processing")]
+        retried = self._rpc_start_refund(manager)
+        self.assertNotEqual(retried["operation_id"], refund.id)
+        self.assertEqual(refund.revolut_order_id, failed_reference)
+        self.assertEqual(refund.payment_line_uuid, first["uuid"])
+        replacement.update(payment_status="done", transaction_id=self.refund_id)
+        self._rpc_refund(manager, "pos.order", "sync_from_ui", [[deepcopy(self.payload)]])
+        self.assertEqual(order.state, "paid")
+        self.assertEqual(order.payment_ids.uuid, replacement["uuid"])
+        self.assertEqual(order.payment_ids.revolut_refund_operation_id.id, retried["operation_id"])
+        self.assertEqual(self.request.call_count, 5)
 
     def test_full_refund_requires_verified_completion(self):
         self.request.side_effect = [
