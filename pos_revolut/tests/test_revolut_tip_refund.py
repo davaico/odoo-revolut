@@ -4,7 +4,7 @@ from copy import deepcopy
 from unittest.mock import patch
 from uuid import uuid4
 
-from odoo import Command
+from odoo import Command, fields
 from odoo.addons.point_of_sale.tests.common import CommonPosTest
 from odoo.tests.common import tagged
 
@@ -682,10 +682,21 @@ class TestRevolutTipRefund(CommonPosTest):
                 self.assertEqual(posts, expected)
 
     def test_rounding_partitions_zero_and_three_decimal_currencies(self):
-        for quantum in (1, 0.001):
-            with self.subTest(quantum=quantum):
-                self.env["decimal.precision"].search([("name", "=", "Product Price")]).write({"digits": 3})
-                self.session.currency_id.write({"rounding": quantum})
+        self.env["decimal.precision"].search([("name", "=", "Product Price")]).write({"digits": 3})
+        for xmlid, quantum in (("base.JPY", 1), ("base.KWD", 0.001)):
+            with self.subTest(currency=xmlid):
+                currency = self.env.ref(xmlid)
+                currency.active = True
+                self.env["res.currency.rate"].create({
+                    "currency_id": currency.id, "company_id": self.company.id,
+                    "name": fields.Date.today(), "rate": 1,
+                })
+                self.pos_config_usd.journal_id = self.pos_config_usd.journal_id.copy({
+                    "name": f"Return {currency.name}", "code": uuid4().hex[:5],
+                    "currency_id": currency.id,
+                })
+                self.assertEqual(self.session.currency_id, currency)
+                self.assertEqual(currency.rounding, quantum)
                 self._terminal_sale(tip_minor=0)
                 manager = self._mutation_actor()
                 refunded = 0
