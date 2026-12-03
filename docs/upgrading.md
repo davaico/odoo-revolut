@@ -2,6 +2,8 @@
 
 For the refund checkout update, upgrade `pos_revolut` and reload the POS in each open register. Keep the original credentials and the scheduled refund reconciliation job active so Odoo can follow pending refunds after closing.
 
+Version `19.0.1.18.20` restores Pending on Odoo-issued refunds where a local interruption or timeout replaced an earlier confirmed processing status. It uses the saved Revolut refund reference and provider status, preserves the retry schedule, and sends no refund request.
+
 Preserve financial records and their original Merchant access. Review changes between the starting and target versions. Never uninstall the addon or delete uncertain attempts to make an upgrade pass.
 
 Before updating, inventory unresolved transactions, back up the database,

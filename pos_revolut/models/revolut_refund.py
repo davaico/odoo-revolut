@@ -525,12 +525,17 @@ class PosPaymentMethod(models.Model):
                             delay = 300
                         else:
                             failures, delay = 0, 30
+                        state = values["state"]
+                        # A missed observation cannot undo an authenticated submission.
+                        # Read the current evidence under the status lock on every retry.
+                        if state == "unresolved" and cause in {"interrupted", "timed_out"} and operation._is_submitted():
+                            state = "pending"
                         operation.write({
-                            **values, "reconcile_failures": 0 if final else failures,
+                            **values, "state": state, "reconcile_failures": 0 if final else failures,
                             "next_reconcile_at": False if final else fields.Datetime.now() + timedelta(seconds=delay),
                         })
                         if cause in {"unknown", "interrupted"}:
-                            _logger.warning("Revolut refund operation %s remains unresolved (%s)", operation.id, cause)
+                            _logger.warning("Revolut refund operation %s status check %s; state %s", operation.id, cause, state)
                     snapshot = operation._snapshot()
                     cursor.commit()
                     return snapshot
@@ -679,10 +684,11 @@ class PosPaymentMethod(models.Model):
             if values["state"] == "verified":
                 values["verified_at"] = fields.Datetime.now()
             return self._update_refund_owned(operation_id, values)
+        except (UserError, ValueError):
+            # Requests' JSON decode error is also a RequestException.
+            return self._update_refund_owned(operation_id, {"state": "unresolved", "local_outcome": "unknown"})
         except requests.RequestException:
             return self._update_refund_owned(operation_id, {"state": "unresolved", "local_outcome": "interrupted"})
-        except (UserError, ValueError):
-            return self._update_refund_owned(operation_id, {"state": "unresolved", "local_outcome": "unknown"})
 
     def revolut_mark_refund_timeout(self, operation_id, order_uuid, payment_line_uuid):
         operation = self._read_refund_owned(operation_id, order_uuid, payment_line_uuid)
