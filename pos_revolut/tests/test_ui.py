@@ -1899,6 +1899,23 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self.assertEqual(order.state, "draft")
         self.assertEqual(refund.state, "pending")
 
+    def test_cashier_finishes_split_refund_from_manager_session(self):
+        self._run_full_refund("pos_revolut_manager_submits_split_refund", "processing", amount_minor=434)
+        self.env.invalidate_all()
+        refund = self.env["pos.revolut.refund.operation"].search([("revolut_order_id", "=", self.REFUND_ID)])
+        self.assertTrue(refund._is_submitted())
+        self.assertFalse(refund.pos_payment_id)
+        self.assertFalse(self.pos_user.has_group("point_of_sale.group_pos_manager"))
+        with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request") as provider:
+            self.start_pos_tour("pos_revolut_cashier_finishes_split_refund", login="pos_user")
+            provider.assert_not_called()
+        self.env.invalidate_all()
+        self.assertEqual(refund.pos_order_id.state, "paid")
+        self.assertEqual(refund.state, "pending")
+        self.assertTrue(refund.posted_while_processing)
+        self.assertEqual(refund.pos_payment_id.amount, -4.34)
+        self.assertEqual((refund.pos_order_id.payment_ids - refund.pos_payment_id).amount, -8.0)
+
     def test_processing_refund_automatically_finishes_with_sale_auto_validation_disabled(self):
         self._run_full_refund("pos_revolut_submitted_refund_checkout", "processing")
         self.env.invalidate_all()
@@ -1976,3 +1993,18 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
 
     def test_failed_refund_stays_unpaid_and_cannot_be_substituted(self):
         self._run_full_refund("pos_revolut_refund_failed", "failed")
+
+    def test_cashier_closes_register_with_submitted_return(self):
+        self._run_full_refund("pos_revolut_submitted_refund_checkout", "processing")
+        self.env.invalidate_all()
+        refund = self.env["pos.revolut.refund.operation"].search([("revolut_order_id", "=", self.REFUND_ID)])
+        self.assertEqual(refund.state, "pending")
+        self.assertEqual(refund.pos_order_id.state, "paid")
+        self.assertFalse(self.pos_user.has_group("point_of_sale.group_pos_manager"))
+        with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request") as provider:
+            self.start_pos_tour("pos_revolut_cashier_closes_submitted_return", login="pos_user")
+            provider.assert_not_called()
+        self.env.invalidate_all()
+        self.assertEqual(refund.pos_session_id.state, "closed")
+        self.assertEqual(refund.state, "pending")
+        self.assertEqual(refund.pos_payment_id.transaction_id, self.REFUND_ID)

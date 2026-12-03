@@ -1493,6 +1493,45 @@ class TestRevolutRefund(TestPointOfSaleCommon):
         self.assertEqual(order.payment_ids.filtered(lambda item: item.payment_method_id == self.revolut_method).revolut_refund_operation_id.original_operation_id, self.source)
         self.assertFalse(order.payment_ids.filtered(lambda item: item.payment_method_id == self.cash_payment_method).revolut_refund_operation_id)
 
+    def test_cashier_validates_saved_split_return_after_refund_acceptance(self):
+        self._split_original()
+        card = self.payload["payment_ids"][0][2]
+        card["amount"] = -6.17
+        self.payload["payment_ids"].append(Command.create({
+            "uuid": str(uuid4()), "payment_method_id": self.cash_payment_method.id,
+            "amount": -6.17, "transaction_id": False,
+        }))
+        self.request.side_effect = [
+            self._response(id=self.source.revolut_order_id, state="completed",
+                           amount=617, currency=self.session.currency_id.name, refunded_amount=0),
+            self._refund_response("processing", amount=617),
+        ]
+        started = self._start()
+        cashier = self._mutation_actor(manager=False)
+        self.request.reset_mock()
+        lookup = [[self.revolut_method.id], self.payload["uuid"], card["uuid"]]
+        self.session.config_id.write({"revolut_user_ids": [Command.unlink(cashier.id)]})
+        with self.assertRaises(AccessError):
+            self._rpc_refund(cashier, "pos.payment.method", "revolut_find_refund", lookup)
+        self.session.config_id.write({"revolut_user_ids": [Command.link(cashier.id)]})
+        observed = self._rpc_refund(cashier, "pos.payment.method", "revolut_find_refund", lookup)
+        self.assertEqual(observed, started)
+        self.assertTrue(observed["submitted"])
+        # Opening closing control cannot attest that cash was handed over.
+        self._rpc_refund(cashier, "pos.session", "get_closing_control_data", [[self.session.id]])
+        order = self.env["pos.order"].browse(self.payload["id"])
+        self.assertEqual(order.state, "draft")
+        checkout = self._rpc_refund(cashier, "pos.order", "revolut_checkout_state", [order.id, order.uuid])
+        self.assertTrue(checkout["data"]["pos.order"])
+        card = self.payload["payment_ids"][0][2]
+        card.update(payment_status="done", transaction_id=observed["payment_id"])
+        self._rpc_refund(cashier, "pos.order", "sync_from_ui", [[deepcopy(self.payload)]])
+        refund = self.env["pos.revolut.refund.operation"].browse(started["operation_id"])
+        self.assertEqual(refund.pos_order_id.state, "paid")
+        self.assertTrue(refund.posted_while_processing)
+        self.assertEqual(refund.state, "pending")
+        self.request.assert_not_called()
+
     def test_cash_only_partial_return_uses_only_original_cash_balance(self):
         self._split_original()
         self.payload["amount_total"] = self.payload["amount_paid"] = -6.17

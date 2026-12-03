@@ -996,3 +996,16 @@ registry.category("web_tour.tours").add("pos_revolut_refund_failed", {
         Dialog.confirm(),
     ].flat(),
 });
+
+registry.category("web_tour.tours").add("pos_revolut_cashier_closes_submitted_return", {
+    steps: () => [
+        ...Chrome.startPoS(),
+        ...Chrome.clickMenuOption("Close Register"),
+        {
+            trigger: ".close-pos-popup .button.highlight:contains('Close Register')",
+            run: "click",
+            expectUnloadPage: true,
+        },
+        { trigger: ".screen-login, .o_action_manager" },
+    ],
+});

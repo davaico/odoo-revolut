@@ -7,7 +7,10 @@ import { registry } from "@web/core/registry";
 
 function resumeSteps({ external = true, split = false, checkStatus = false, completedReload = false } = {}) {
     return [
-        ...(checkStatus ? [{ trigger: ".o_form_view button[name='action_check_status']", run: "click" }] : []),
+        ...(checkStatus ? [
+            { trigger: ".o_form_view button[name='action_check_status']", run: "click" },
+            { trigger: ".o_form_view .o_field_widget[name='state']:contains('Completed')" },
+        ] : []),
         ...(external ? [
             { trigger: ".o_form_view button[name='action_open_native_completion']", run: "click" },
             { trigger: ".modal .o_data_cell[name='quantity']", run: "click" },

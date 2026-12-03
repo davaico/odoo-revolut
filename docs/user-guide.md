@@ -49,7 +49,7 @@ Timed Takeout needs an available pickup date/time before collection. Choose anot
 2. Choose an original Revolut method on the payment screen and click **Refund**.
 3. Select the original payment. Review **Base refund amount** and **Terminal tip refund amount**, then **Confirm refund allocation**. For a full refund, return all eligible goods and include the remaining tip you intend to refund.
 4. Add a line for each further original payment. Refund cash/manual portions through their original tender with negative amounts.
-5. When Revolut accepts the card refund and all tenders are covered, the POS finishes the return automatically. For a split return, finish any outstanding cash or other tender first.
+5. When Revolut accepts the card refund and all tenders are covered, the POS finishes the return automatically. For a split return, finish any outstanding cash or other tender first. If checkout was interrupted, a cashier with register access can reopen the saved return, confirm the manual reimbursement, and select **Validate**.
 
 Preserve original prices, discounts, taxes and currency. Refund limits include original quantities, tender balances, and pending/uncertain reservations. A zero-value adjustment needs no reimbursement or balancing tender.
 
