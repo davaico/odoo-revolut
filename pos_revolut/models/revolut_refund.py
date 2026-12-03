@@ -545,6 +545,31 @@ class PosPaymentMethod(models.Model):
             raise ValueError("refund outcome is not established")
 
     def revolut_find_refund(self, order_uuid, payment_line_uuid):
+        if not self.env.user.has_group("point_of_sale.group_pos_manager"):
+            # A cashier can explicitly validate a saved mixed-tender return once
+            # its card refund is accepted. Native closing cannot confirm cash.
+            self.ensure_one()
+            self.check_access("read")
+            if not isinstance(order_uuid, str) or not isinstance(payment_line_uuid, str):
+                raise UserError(_("The refund identifiers are invalid."))
+            payment = self.env["pos.payment"].search([
+                ("uuid", "=", payment_line_uuid), ("payment_method_id", "=", self.id),
+                ("pos_order_id.uuid", "=", order_uuid), ("pos_order_id.state", "=", "draft"),
+                ("pos_order_id.session_id.state", "=", "opened"),
+            ], limit=1)
+            if payment:
+                order = payment.pos_order_id
+                order.config_id._check_revolut_register_access(session=order.session_id, order=order)
+                refund = self.env["pos.revolut.refund.operation"].sudo().search([
+                    ("company_id", "=", order.company_id.id), ("pos_session_id", "=", order.session_id.id),
+                    ("payment_method_id", "=", self.id), ("origin", "=", "odoo"),
+                    ("order_uuid", "=", order_uuid), ("payment_line_uuid", "=", payment_line_uuid),
+                ], limit=1)
+                if (refund and refund._can_validate_return()
+                        and ReturnAllocation(self.env)._native_payment_matches(payment.sudo(), refund, order)):
+                    refund.original_operation_id.with_env(self.env)._check_revolut_register_access()
+                    return refund._snapshot()
+            raise AccessError(_("No accepted Revolut refund is available for this return payment."))
         result = self._read_refund_owned(order_uuid=order_uuid, payment_line_uuid=payment_line_uuid)
         return result["snapshot"] if result else False
 

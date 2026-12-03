@@ -333,3 +333,53 @@ registry.category("web_tour.tours").add("pos_revolut_pending_refund_server_recov
         },
     ].flat(),
 });
+
+
+registry.category("web_tour.tours").add("pos_revolut_manager_submits_split_refund", {
+    steps: () => [
+        ...registry.category("web_tour.tours").get("pos_revolut_split_cash_checkout").steps()
+            .filter((step) => !step.trigger?.includes("Waiting for card")),
+        Chrome.clickOrders(),
+        TicketScreen.selectFilter("Paid"),
+        TicketScreen.selectOrderByPrice("12.34"),
+        { trigger: ".ticket-screen .numpad button:contains('1')", run: "click" },
+        TicketScreen.confirmRefund(),
+        PaymentScreen.isShown(),
+        PaymentScreen.clickPaymentMethod("Revolut"),
+        { trigger: ".payment-screen .send_refund_request", run: "click" },
+        { trigger: ".revolut-refund-confirm", run: "click" },
+        { trigger: ".payment-screen .electronic_status:contains('Refund submitted')" },
+    ].flat(),
+});
+
+registry.category("web_tour.tours").add("pos_revolut_cashier_finishes_split_refund", {
+    steps: () => [
+        Chrome.startPoS(),
+        {
+            content: "Open the saved return in the cashier's fresh POS session",
+            trigger: ".pos-content",
+            run() {
+                const pos = window.posmodel;
+                const [order] = pos.models["pos.order"].filter((item) =>
+                    item.state === "draft" && item.payment_ids.some((payment) => payment.amount === -4.34));
+                if (!order) throw new Error("The existing split return is missing");
+                const card = order.payment_ids.find((line) => line.amount === -4.34);
+                order.selectPaymentline(card);
+                pos.setOrder(order);
+                pos.navigate("PaymentScreen", { orderUuid: order.uuid });
+            },
+        },
+        { trigger: ".payment-screen", run() {
+            const order = window.posmodel.getOrder();
+            const payment = order.payment_ids.find((line) => line.amount === -4.34);
+            if (!payment?.uiState.revolutSnapshot?.submitted) {
+                throw new Error("The cashier could not restore the submitted card refund.");
+            }
+        } },
+        PaymentScreen.clickPaymentMethod("Cash"),
+        PaymentScreen.clickValidate(),
+        ReceiptScreen.isShown(),
+        ReceiptScreen.paymentLineContains("Revolut", "-4.34"),
+        ReceiptScreen.paymentLineContains("Cash", "-8.00"),
+    ].flat(),
+});

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { isRevolutRefund, paymentActions, orderActions } from "../src/app/revolut_payment_state.js";
+import { canCompleteRevolutTender, isSubmittedRefund, isRevolutRefund, paymentActions, orderActions } from "../src/app/revolut_payment_state.js";
 
 const source = readFileSync(new URL("../src/app/payment_revolut.js", import.meta.url), "utf8");
 const method = source.split("patch(PaymentScreen.prototype, {")[1]
     .split("    async sendPaymentRequest(")[0].trim().replace(/,$/, "");
 assert.match(method, /^async validateOrder\(\)/);
-const createPatch = new Function("isRevolutRefund", "paymentActions", "orderActions",
+const createPatch = new Function("canCompleteRevolutTender", "isSubmittedRefund", "isRevolutRefund", "paymentActions", "orderActions",
     "restoreRefundOriginals", "AlertDialog", "_t", `return { ${method} };`);
 
 function fixture(count = 1) {
@@ -32,7 +32,7 @@ function fixture(count = 1) {
                         sibling.payment_ref_no = false;
                     }
                     target.uiState.revolutCheckoutRestored = true;
-                    await hooks.restore(current, target, index);
+                    return await hooks.restore(current, target, index);
                 } },
                 _setVerifiedReferences(target, verified) {
                     events.push(`project-${index}`);
@@ -43,7 +43,7 @@ function fixture(count = 1) {
         };
         order.payment_ids.push(line);
     }
-    const patch = createPatch(isRevolutRefund, paymentActions, orderActions,
+    const patch = createPatch(canCompleteRevolutTender, isSubmittedRefund, isRevolutRefund, paymentActions, orderActions,
         async () => { events.push("originals"); await hooks.originals(); }, class {}, (value) => value);
     Object.setPrototypeOf(patch, { validateOrder() { events.push("validate"); return true; } });
     return { order, screen, events, hooks, validate: () => patch.validateOrder.call(screen) };
@@ -58,6 +58,21 @@ test("all verified refund references are projected after the final shared refres
         assert.equal(line.payment_ref_no, line.uiState.revolutSnapshot.order_id);
         assert.equal(line.payment_status, "done");
     }
+});
+
+test("a submitted refund needs a fresh observation before native checkout", async () => {
+    const context = fixture();
+    const line = context.order.payment_ids[0];
+    const snapshot = line.uiState.revolutSnapshot;
+    Object.assign(snapshot, { state: "pending", submitted: true, provider_state: "processing" });
+    assert.equal(await context.validate(), false);
+    assert.deepEqual(context.events, ["originals", "restore-1", "blocked"]);
+    assert.equal(line.transaction_id, false);
+    context.events.length = 0;
+    context.hooks.restore = async () => snapshot;
+    assert.equal(await context.validate(), true);
+    assert.deepEqual(context.events, ["originals", "restore-1", "project-1", "validate"]);
+    assert.equal(line.transaction_id, snapshot.payment_id);
 });
 
 for (const active of [false, true]) {
