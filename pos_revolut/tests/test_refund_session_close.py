@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ import requests
 from odoo import Command, fields
 from odoo.addons.point_of_sale.tests.common import TestPointOfSaleCommon
 from odoo.exceptions import AccessError, UserError
+from odoo.modules.migration import MigrationManager
 from odoo.tests.common import tagged
 
 from .authorization_fixtures import create_legacy_pos_order
@@ -95,6 +97,115 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
 
     def _close(self, state="closing_control"):
         return self._rpc_refund(self.manager, "pos.session", "write", [[self.session.id], {"state": state}])
+
+    def _upgrade_refund_ledger(self, installed_version):
+        # Let Odoo discover every post-migration between the two releases.
+        package = SimpleNamespace(
+            name="pos_revolut", state="to upgrade", installed_version=installed_version,
+            data={"version": "18.0.1.0.13"},
+        )
+        self.env.flush_all()
+        MigrationManager(self.env.cr, [package]).migrate_module(package, "post")
+        self.env.invalidate_all()
+
+    def test_upgrade_waits_for_fresh_evidence_after_malformed_response_and_timeout(self):
+        self.registry.enter_test_mode(self.cr)
+        self.addCleanup(self.registry.leave_test_mode)
+        draft = deepcopy(self.payload)
+        draft.update(state="draft", amount_paid=0)
+        self._rpc_refund(self.manager, "pos.order", "sync_from_ui", [[draft]])
+        refund = self._refund()
+        reference = str(uuid4())
+        refund.write({"revolut_order_id": reference, "provider_state": "processing"})
+        args = [[self.revolut_method.id], refund.id, refund.order_uuid, refund.payment_line_uuid]
+        detail = {
+            "id": reference, "type": "refund", "related_order_id": self.source.revolut_order_id,
+            "amount": refund.amount_minor, "currency": refund.currency_id.name, "state": "processing",
+        }
+        observe = self.enterContext(patch.object(
+            type(self.revolut_method), "_revolut_api_request",
+            side_effect=[{**detail, "amount": refund.amount_minor + 1}, requests.Timeout(), detail],
+        ))
+        cashier = self._mutation_actor(manager=False)
+        self.env.flush_all()
+
+        def poll():
+            return self._rpc_refund(self.manager, "pos.payment.method", "revolut_poll_refund", args)
+
+        self.assertEqual(poll()["local_outcome"], "unknown")
+        interrupted = poll()
+        self.assertEqual((interrupted["state"], interrupted["local_outcome"]), ("unresolved", "interrupted"))
+        self.env.invalidate_all()
+        self.assertEqual(refund.provider_state, "processing")
+
+        self._upgrade_refund_ledger("18.0.1.0.11")
+        self.assertFalse(refund._snapshot()["submitted"])
+        self.assertTrue(refund.next_reconcile_at)
+        self.assertLessEqual(refund.next_reconcile_at, fields.Datetime.now())
+        denied = self._rpc_refund(cashier, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertFalse(denied["successful"])
+        self.assertEqual(self.session.state, "opened")
+
+        self.assertTrue(poll()["submitted"])
+        self.env.invalidate_all()
+        closed = self._rpc_refund(cashier, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertTrue(closed["successful"], closed)
+        self.assertTrue(refund.posted_while_processing)
+        self.assertEqual(refund.pos_payment_id.transaction_id, reference)
+        self.assertEqual([call.args[1:] for call in observe.call_args_list],
+                         [("GET", f"/api/orders/{reference}")] * 3)
+        self.request.assert_not_called()
+
+    def test_upgrade_rechecks_only_ambiguous_unposted_candidate_refunds(self):
+        refund = self._refund()
+        reference = str(uuid4())
+        later = fields.Datetime.now() + timedelta(days=1)
+        refund.write({"provider_state": "processing", "revolut_order_id": reference,
+                      "local_outcome": "timed_out", "next_reconcile_at": later})
+        # The earlier release never promoted unresolved refunds. Its pending
+        # records therefore retain their original authoritative status.
+        self._upgrade_refund_ledger("18.0.1.0.11")
+        self.assertTrue(refund._snapshot()["submitted"])
+        self.assertEqual(refund.next_reconcile_at, later)
+
+        self._upgrade_refund_ledger("18.0.1.0.12")
+        self.assertEqual(refund.state, "unresolved")
+        self.assertFalse(refund._snapshot()["submitted"])
+        self.assertTrue(refund.next_reconcile_at)
+        self.assertLessEqual(refund.next_reconcile_at, fields.Datetime.now())
+        self.assertEqual(refund.revolut_order_id, reference)
+
+        # A fresh processing response is safe, as is a posted return awaiting settlement.
+        refund.write({"state": "pending", "local_outcome": False, "next_reconcile_at": later})
+        self._upgrade_refund_ledger("18.0.1.0.12")
+        self.assertTrue(refund._snapshot()["submitted"])
+        self.assertEqual(refund.next_reconcile_at, later)
+        order = self._save_return(refund)
+        refund.write({"local_outcome": "interrupted"})
+        self._upgrade_refund_ledger("18.0.1.0.12")
+        self.assertEqual(refund.state, "pending")
+        self.assertTrue(refund.posted_while_processing)
+        self.assertEqual(refund.pos_order_id, order)
+        self.assertEqual(refund.next_reconcile_at, later)
+        self.request.assert_not_called()
+
+    def test_upgrade_preserves_final_and_external_refunds(self):
+        external = self._refund(external=True)
+        later = fields.Datetime.now() + timedelta(days=1)
+        external.write({"provider_state": "processing", "local_outcome": "timed_out",
+                        "next_reconcile_at": later})
+        refund = self._refund("verified")
+        reference = refund.revolut_order_id
+        for state, provider_state in (("verified", "completed"), ("failed", "cancelled")):
+            with self.subTest(state=state):
+                refund.write({"state": state, "provider_state": provider_state, "next_reconcile_at": False})
+                self._upgrade_refund_ledger("18.0.1.0.12")
+                self.assertEqual(refund.state, state)
+                self.assertEqual(refund.revolut_order_id, reference)
+                self.assertFalse(refund.next_reconcile_at)
+                self.assertEqual(external.state, "pending")
+                self.assertEqual(external.next_reconcile_at, later)
+        self.request.assert_not_called()
 
     def test_pending_refund_blocks_public_session_closing(self):
         self._refund()
