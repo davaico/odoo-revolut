@@ -2,6 +2,8 @@
 
 For the refund checkout update, upgrade `pos_revolut` and reload the POS in each open register. Keep the original credentials and the scheduled refund reconciliation job active so Odoo can follow pending refunds after closing.
 
+Version `18.0.1.0.12` restores **Pending** on earlier Odoo refunds whose last validated provider state was `processing`, whose Revolut refund reference is present, and whose local status check recorded an interruption or timeout. The upgrade retains the original reference, diagnostic and reconciliation schedule. A cashier can finish a fully covered saved return and close the register.
+
 These steps cover Odoo 18 Community and Enterprise, including Odoo.sh. The
 `18.0.1.0.8` update adds administrator-managed Database credentials, Odoo.sh
 stage and neutralization safeguards, and clearer Payment Method configuration.

@@ -191,11 +191,12 @@ test("a submitted refund restores checkout references on acceptance without wait
 });
 
 test("reopening a submitted refund finds the same allocation and a later failure blocks draft checkout", async () => {
-    let observation = submittedRefund;
+    let observation = { ...submittedRefund, local_outcome: "interrupted" };
     const { state, order, line, calls } = savedRefund({ call: () => observation });
     await state.restore(order, line);
     assert.equal(paymentOutcome(line), "submitted");
     assert.equal(line.get_payment_status(), "done");
+    assert.equal(orderActions(order).blocksCheckout, false);
     observation = { ...submittedRefund, state: "failed", submitted: false };
     await state.restore(order, line);
     assert.equal(paymentOutcome(line), "failed");

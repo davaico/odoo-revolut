@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
+import requests
+
 from odoo import Command, fields
 from odoo.addons.point_of_sale.tests.common import TestPointOfSaleCommon
 from odoo.exceptions import AccessError, UserError
@@ -209,6 +211,79 @@ class TestRefundSessionClose(TestPointOfSaleCommon):
         self.assertTrue(closed["successful"], closed)
         self.assertEqual(self.session.state, "closed")
         self.assertEqual(refund.state, "pending")
+        self.request.assert_not_called()
+
+    def test_cashier_closes_after_processing_refund_status_times_out(self):
+        self.registry.enter_test_mode(self.cr)
+        self.addCleanup(self.registry.leave_test_mode)
+        draft = deepcopy(self.payload)
+        draft.update(state="draft", amount_paid=0)
+        self._rpc_refund(self.manager, "pos.order", "sync_from_ui", [[draft]])
+        refund = self._refund()
+        reference = str(uuid4())
+        refund.write({"revolut_order_id": reference, "provider_state": "pending"})
+        cashier = self._mutation_actor(manager=False)
+        self.assertFalse(cashier.has_group("point_of_sale.group_pos_manager"))
+        detail = {
+            "id": reference, "type": "refund", "related_order_id": self.source.revolut_order_id,
+            "amount": refund.amount_minor, "currency": refund.currency_id.name,
+        }
+        observe = self.enterContext(patch.object(
+            type(self.revolut_method), "_revolut_api_request",
+            side_effect=[requests.Timeout(), {**detail, "state": "processing"},
+                         requests.Timeout(), {**detail, "state": "cancelled"}],
+        ))
+        args = [[self.revolut_method.id], refund.id, refund.order_uuid, refund.payment_line_uuid]
+        self.env.flush_all()
+
+        def poll():
+            snapshot = self._rpc_refund(self.manager, "pos.payment.method", "revolut_poll_refund", args)
+            self.env.invalidate_all()
+            return snapshot
+
+        # A reference without a confirmed processing response cannot authorize closing.
+        self.assertFalse(poll()["submitted"])
+        blocked = self._rpc_refund(cashier, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertFalse(blocked["successful"])
+        self.assertTrue(poll()["submitted"])
+        snapshot = poll()
+        self.assertTrue(snapshot["submitted"])
+        self.assertEqual(snapshot["state"], "pending")
+        self.assertEqual(snapshot["local_outcome"], "interrupted")
+        self.assertEqual(refund.reconcile_failures, 1)
+        self.assertTrue(refund.next_reconcile_at)
+        self.assertFalse(refund.verified_at)
+        closed = self._rpc_refund(cashier, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertTrue(closed["successful"], closed)
+        self.assertTrue(refund.posted_while_processing)
+        payment = refund.pos_payment_id
+        self.assertEqual(payment.transaction_id, reference)
+
+        self.assertEqual(poll()["state"], "failed")
+        self.assertEqual(refund.native_completion_label, "Refund settlement failed — manager review required")
+        self.assertEqual(refund.pos_payment_id, payment)
+        self.assertEqual(self.session.state, "closed")
+        self.assertEqual([call.args[1:] for call in observe.call_args_list],
+                         [("GET", f"/api/orders/{reference}")] * 4)
+        self.request.assert_not_called()
+
+    def test_foreground_timeout_preserves_acceptance_but_cannot_revive_invalid_evidence(self):
+        self.registry.enter_test_mode(self.cr)
+        self.addCleanup(self.registry.leave_test_mode)
+        refund = self._refund()
+        refund.write({"provider_state": "processing", "revolut_order_id": str(uuid4())})
+        self.env.flush_all()
+        args = [[self.revolut_method.id], refund.id, refund.order_uuid, refund.payment_line_uuid]
+        marked = self._rpc_refund(self.manager, "pos.payment.method", "revolut_mark_refund_timeout", args)
+        self.assertTrue(marked["submitted"])
+        with patch.object(type(self.revolut_method), "_revolut_api_request",
+                          side_effect=requests.exceptions.JSONDecodeError("Invalid JSON", "", 0)):
+            invalid = self._rpc_refund(self.manager, "pos.payment.method", "revolut_poll_refund", args)
+        self.assertFalse(invalid["submitted"])
+        self.assertEqual(invalid["local_outcome"], "unknown")
+        stale = self._rpc_refund(self.manager, "pos.payment.method", "revolut_mark_refund_timeout", args)
+        self.assertFalse(stale["submitted"])
+        self.assertEqual(stale["state"], "unresolved")
         self.request.assert_not_called()
 
     def test_employee_closing_leaves_an_unfinished_split_return_in_draft(self):
