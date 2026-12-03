@@ -772,8 +772,9 @@ class PosSession(models.Model):
         ])
         if not drafts:
             return
-        refunds = self.env["pos.revolut.refund.operation"].sudo().search([
-            ("pos_session_id", "=", self.id), ("order_uuid", "in", drafts.mapped("uuid")),
+        ledger = self.env["pos.revolut.refund.operation"].sudo()
+        refunds = ledger.search(ledger._saved_return_session_domain(self, drafts.payment_ids) + [
+            ("order_uuid", "in", drafts.mapped("uuid")),
             ("state", "!=", "failed"),
         ])
         by_return = refunds.grouped("order_uuid")

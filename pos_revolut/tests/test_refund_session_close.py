@@ -260,8 +260,8 @@ class TestRefundSessionClose(CommonPosTest):
             self.session.write({"state": "opened"})
         self.request.assert_not_called()
 
-    def _rollover_historical_refund(self):
-        refund = self._refund("verified")
+    def _rollover_historical_refund(self, amount_minor=1234):
+        refund = self._refund("verified", amount_minor=amount_minor)
         historical_session = self.session
         # Emulate an old deployed version that permitted closing an orphan
         # verified refund. The current public close action must reject it.
@@ -282,6 +282,42 @@ class TestRefundSessionClose(CommonPosTest):
         with self.assertRaisesRegex(UserError, "refund"):
             self._close()
         self.assertEqual(self.session.state, "opened")
+        self.assertEqual(refund.pos_session_id, historical_session)
+        self.request.assert_not_called()
+
+    def test_cashier_can_read_and_close_recovered_card_return_after_rollover(self):
+        refund, historical_session = self._rollover_historical_refund()
+        self._rpc_refund(self.manager, "pos.revolut.refund.operation", "action_recover_return", [[refund.id]])
+        order = refund.pos_order_id
+        self.assertEqual(order.session_id, self.session)
+        self.assertEqual(order.state, "draft")
+        cashier = self._mutation_actor(manager=False)
+        lookup = [[refund.payment_method_id.id], order.uuid, refund.payment_line_uuid]
+        observed = self._rpc_refund(cashier, "pos.payment.method", "revolut_find_refund", lookup)
+        self.assertEqual(observed["order_id"], refund.revolut_order_id)
+        self._rpc_refund(cashier, "pos.session", "get_closing_control_data", [[self.session.id]])
+        self.assertEqual(order.state, "paid")
+        self.assertEqual(refund.pos_payment_id, order.payment_ids)
+        self.assertEqual(refund.pos_session_id, historical_session)
+        closed = self._rpc_refund(cashier, "pos.session", "close_session_from_ui", [[self.session.id]])
+        self.assertTrue(closed["successful"], closed)
+        self.assertEqual(self.session.state, "closed")
+        self.request.assert_not_called()
+
+    def test_cashier_reads_recovered_split_after_rollover_without_confirming_cash(self):
+        TestRevolutRefund._split_original(self)
+        self.payload["payment_ids"][0][2]["amount"] = -6.17
+        refund, historical_session = self._rollover_historical_refund(amount_minor=617)
+        self._rpc_refund(self.manager, "pos.revolut.refund.operation", "action_recover_return", [[refund.id]])
+        order = refund.pos_order_id
+        self.assertEqual(order.session_id, self.session)
+        cashier = self._mutation_actor(manager=False)
+        lookup = [[refund.payment_method_id.id], order.uuid, refund.payment_line_uuid]
+        observed = self._rpc_refund(cashier, "pos.payment.method", "revolut_find_refund", lookup)
+        self.assertEqual(observed["amount_minor"], 617)
+        self._rpc_refund(cashier, "pos.session", "get_closing_control_data", [[self.session.id]])
+        self.assertEqual(order.state, "draft")
+        self.assertEqual(order.payment_ids, refund.pos_payment_id)
         self.assertEqual(refund.pos_session_id, historical_session)
         self.request.assert_not_called()
 

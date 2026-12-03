@@ -1231,6 +1231,14 @@ class ReturnAllocation:
                 continue
             if refund.origin == "external" and refund.state == "verified" and (refund.provider_state != "completed" or not refund.verified_at):
                 raise UserError(_("An external refund requires authoritative successful financial evidence."))
+            # Closing promotes paid orders to done after the session leaves opened.
+            # A recovered refund must already be bound to this exact posted tender.
+            bound_posted_return = (
+                existing_order and existing_order.state in {"paid", "done", "invoiced"}
+                and order.get("state") in {"paid", "done", "invoiced"}
+                and refund.pos_order_id == existing_order and refund.pos_payment_id
+                and payment and payment.get("id") == refund.pos_payment_id.id
+            )
             # A verified refund can outlive its closed POS session. Keep its
             # original allocation fixed while allowing the same register to finish.
             if (not payment or snapshot != refund.financial_snapshot
@@ -1238,7 +1246,8 @@ class ReturnAllocation:
                     or (refund.pos_session_id != session and (
                         (not refund._can_validate_return() and not posted and not (refund.origin == "external" and order.get("state") == "draft"))
                         or (refund.pos_session_id.state != "closed" and refund.origin != "external")
-                        or (session.state != "opened" and not (refund.origin == "external" and existing_order and existing_order.state in {"paid", "done", "invoiced"}))
+                        or (session.state != "opened" and not bound_posted_return
+                            and not (refund.origin == "external" and existing_order and existing_order.state in {"paid", "done", "invoiced"}))
                         or refund.pos_session_id.config_id != session.config_id
                     ))
                     or refund.currency_id != session.currency_id

@@ -206,6 +206,18 @@ class PosRevolutRefundOperation(models.Model):
         if session.config_id != self.original_operation_id.pos_config_id:
             raise AccessError(_("The refund belongs to another Point of Sale register."))
 
+    @api.model
+    def _saved_return_session_domain(self, session, payments):
+        # Recovery preserves the original session. Only a native tender already
+        # linked to that allocation can carry it into a later register session.
+        return [
+            ("company_id", "=", session.company_id.id), ("currency_id", "=", session.currency_id.id),
+            ("pos_session_id.config_id", "=", session.config_id.id),
+            "|", ("pos_session_id", "=", session.id),
+            "&", ("pos_session_id.state", "=", "closed"),
+                 ("id", "in", payments.sudo().revolut_refund_operation_id.ids),
+        ]
+
     def _is_submitted(self):
         """Processing is recorded only after validating the exact provider refund."""
         self.ensure_one()
@@ -560,8 +572,8 @@ class PosPaymentMethod(models.Model):
             if payment:
                 order = payment.pos_order_id
                 order.config_id._check_revolut_register_access(session=order.session_id, order=order)
-                refund = self.env["pos.revolut.refund.operation"].sudo().search([
-                    ("company_id", "=", order.company_id.id), ("pos_session_id", "=", order.session_id.id),
+                refunds = self.env["pos.revolut.refund.operation"].sudo()
+                refund = refunds.search(refunds._saved_return_session_domain(order.session_id, payment) + [
                     ("payment_method_id", "=", self.id), ("origin", "=", "odoo"),
                     ("order_uuid", "=", order_uuid), ("payment_line_uuid", "=", payment_line_uuid),
                 ], limit=1)
