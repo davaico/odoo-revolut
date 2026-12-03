@@ -54,6 +54,8 @@ jobs:
             /pos_revolut:TestRevolutOrderSettlement.test_unsuccessful_attempts_cannot_settle_a_sale
             /pos_revolut:TestRevolutRefund.test_full_refund_requires_verified_completion
             /pos_revolut:TestRefundSessionClose.test_employee_closes_saved_accepted_return_from_another_user
+            /pos_revolut:TestRefundSessionClose.test_upgrade_waits_for_fresh_evidence_after_malformed_response_and_timeout
+            /pos_revolut:TestRefundSessionClose.test_upgrade_rechecks_only_ambiguous_unposted_candidate_refunds
             /pos_revolut:TestRefundSessionClose.test_processing_refund_survives_status_timeout_before_cashier_close
             /pos_revolut:TestRefundSessionClose.test_cron_flags_cancelled_posted_return_after_session_close
             /pos_revolut:TestRevolutRefund.test_repeated_partial_refunds_can_use_full_remaining_balance
