@@ -161,6 +161,67 @@ test("startup recovers a saved verified refund and its checked total without dis
     assert.deepEqual(calls, [{ method: "revolut_find_refund", args: [[7], "order-1", "line-1"] }]);
 });
 
+const submittedRefund = {
+    ...recoveredRefund, state: "pending", provider_state: "processing", submitted: true,
+};
+
+test("a submitted refund restores checkout references on acceptance without waiting for settlement", async () => {
+    const { state, order, line, calls } = fixture({
+        refund: true,
+        chooseAllocation: async () => ({ operationId: 10, amount: 10.03 }),
+        call(method) {
+            if (method === "revolut_refund_sources") {
+                return [{ operation_id: 10, remaining_minor: 1003 }];
+            }
+            return method === "revolut_start_refund" && submittedRefund;
+        },
+    });
+    assert.equal(await state.request(order, line), true);
+    assert.deepEqual(calls.map(({ method }) => method), [
+        "revolut_find_refund", "revolut_refund_sources", "revolut_start_refund",
+    ]);
+    assert.equal(line.transaction_id, "refund-20");
+    assert.equal(line.payment_ref_no, "refund-20");
+    assert.equal(paymentOutcome(line), "submitted");
+    assert.equal(line.get_payment_status(), "done");
+    assert.equal(paymentActions(line).canDelete, false);
+    assert.equal(paymentActions(line).canEditAmount, false);
+    assert.equal(orderActions(order).blocksCheckout, false);
+    assert.equal(order.revolut_payable_target, -10.03);
+});
+
+test("reopening a submitted refund finds the same allocation and a later failure blocks draft checkout", async () => {
+    let observation = { ...submittedRefund, local_outcome: "interrupted" };
+    const { state, order, line, calls } = savedRefund({ call: () => observation });
+    await state.restore(order, line);
+    assert.equal(paymentOutcome(line), "submitted");
+    assert.equal(line.get_payment_status(), "done");
+    assert.equal(orderActions(order).blocksCheckout, false);
+    observation = { ...submittedRefund, state: "failed", submitted: false };
+    await state.restore(order, line);
+    assert.equal(paymentOutcome(line), "failed");
+    assert.equal(line.get_payment_status(), "retry");
+    assert.equal(orderActions(order).blocksCheckout, true);
+    state.remember(line, submittedRefund);
+    assert.equal(paymentOutcome(line), "failed");
+    assert.deepEqual(calls.map(({ method }) => method), ["revolut_find_refund", "revolut_find_refund"]);
+});
+
+test("pending sales and refunds without server acceptance or references stay blocked", () => {
+    for (const [refund, snapshot] of [
+        [false, submittedRefund],
+        [true, { ...submittedRefund, submitted: false }],
+        [true, { ...submittedRefund, order_id: false }],
+        [true, { ...submittedRefund, state: "unresolved" }],
+    ]) {
+        const { state, line, order } = fixture({ refund });
+        state.remember(line, snapshot);
+        line.uiState.revolutCheckoutRestored = true;
+        assert.equal(paymentResponseSuccessful(line, true), false);
+        assert.equal(orderActions(order).blocksCheckout, true);
+    }
+});
+
 for (const outcome of ["pending", "unresolved", "failed"]) {
     test(`startup restores a saved ${outcome} refund without polling or replacing its allocation`, async () => {
         const { state, order, line, calls, errors } = savedRefund({
@@ -2398,23 +2459,27 @@ test("preparation fenced by concurrent recovery requires Check status before sam
 });
 
 
-test("native saved refund sync must not report completion after losing verified references", async () => {
-    const { state, order, line } = fixture({ refund: true });
-    state.remember(line, { operation_id: 81, kind: "refund", state: "verified",
-        payment_id: "refund-81", order_id: "refund-81", return_total_minor: 1234 });
-    await state.setVerified(line);
-    line.handle_payment_response(true);
-    // A native saved-draft refresh carries the pre-verification references.
-    line.transaction_id = false;
-    line.payment_ref_no = false;
-    line.payment_status = "waiting";
-    state.afterSync(order, line);
-    assert.equal(line.get_payment_status(), "retry");
-    assert.equal(paymentResponseSuccessful(line, true), false);
-    assert.equal(await state.setVerified(line), true);
-    assert.equal(line.transaction_id, "refund-81");
-    assert.equal(line.payment_ref_no, "refund-81");
-});
+for (const kind of ["payment", "refund"]) {
+    test(`native saved ${kind} sync requires restoration after losing verified references`, async () => {
+        const { state, order, line, calls } = fixture({ refund: kind === "refund" });
+        state.remember(line, { operation_id: 81, kind, state: "verified",
+            payment_id: "transaction-81", order_id: "order-81", return_total_minor: 1234 });
+        await state.setVerified(line);
+        line.handle_payment_response(true);
+        // A native saved-draft refresh carries the pre-verification references.
+        line.transaction_id = false;
+        line.payment_ref_no = false;
+        line.payment_status = "waiting";
+        state.afterSync(order, line);
+        assert.equal(line.get_payment_status(), "retry");
+        assert.equal(paymentResponseSuccessful(line, true), false);
+        assert.equal(paymentActions(line).blocksCheckout, true);
+        assert.equal(await state.request(order, line, { checkOnly: true }), true);
+        assert.equal(line.transaction_id, "transaction-81");
+        assert.equal(line.payment_ref_no, "order-81");
+        assert.deepEqual(calls, []);
+    });
+}
 
 test("deployment restriction preserves payment and refund exposure with specific feedback", async () => {
     for (const refund of [false, true]) {

@@ -9,6 +9,7 @@ from uuid import uuid4
 from odoo import SUPERUSER_ID, Command, api
 from odoo.exceptions import UserError
 from odoo.modules.registry import Registry
+from odoo.service.model import retrying
 from odoo.tests.common import TransactionCase, tagged
 from odoo.tools import mute_logger
 
@@ -214,6 +215,55 @@ class TestRevolutRefundConcurrency(TransactionCase):
 
     def _posts(self):
         return [call for call in self.request.call_args_list if call.args[0] == "POST"]
+
+    def _race_refund_closure(self, *, settle):
+        def http(method, url, **kwargs):
+            if method == "POST":
+                return self._refund("processing")
+            if url.endswith(f"/api/orders/{self.provider_refund}"):
+                return self._refund("completed")
+            return self._http(method, url, **kwargs)
+
+        self.request.side_effect = http
+        started = self._start()
+        self.assertTrue(started["submitted"])
+        overlap = Barrier(2)
+
+        def close():
+            with self.registry.cursor() as cursor:
+                env = api.Environment(cursor, SUPERUSER_ID, self.context)
+                session = env["pos.session"].browse(self.session_id)
+                self.assertEqual(session.state, "opened")
+                overlap.wait(timeout=10)
+
+                result = retrying(session.close_session_from_ui, env)
+                cursor.commit()
+                return result
+
+        def reconcile():
+            overlap.wait(timeout=10)
+            return self._rpc("revolut_poll_refund", started["operation_id"],
+                             self.order_uuid, self.line_uuid)
+
+        results = self._run_workers([("close", close), ("settle" if settle else "second-close",
+                                                        reconcile if settle else close)])
+        self.assertEqual(sum(result.get("successful") is True for result in results), 1, results)
+        with self.registry.cursor() as cursor:
+            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            refund = env["pos.revolut.refund.operation"].browse(started["operation_id"])
+            self.assertEqual(refund.pos_session_id.state, "closed")
+            self.assertEqual(refund.state, "verified" if settle else "pending")
+            self.assertIn(refund.pos_order_id.state, {"paid", "done"})
+            self.assertEqual(refund.pos_order_id.payment_ids, refund.pos_payment_id)
+            self.assertEqual(refund.pos_payment_id.transaction_id, self.provider_refund)
+            self.assertEqual(refund.pos_order_id.uuid, self.order_uuid)
+        self.assertEqual(len(self._posts()), 1)
+
+    def test_two_closing_requests_post_submitted_refund_once(self):
+        self._race_refund_closure(settle=False)
+
+    def test_settlement_during_closing_posts_submitted_refund_once(self):
+        self._race_refund_closure(settle=True)
 
     def test_simultaneous_same_return_dispatches_one_refund(self):
         barrier, replay_finished = Barrier(2), Event()

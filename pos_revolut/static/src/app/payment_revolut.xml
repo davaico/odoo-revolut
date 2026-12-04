@@ -45,7 +45,11 @@
     <t t-name="pos_revolut.PaymentScreenPaymentLines" t-inherit="point_of_sale.PaymentScreenPaymentLines" t-inherit-mode="extension">
         <xpath expr="//t[@t-elif=&quot;line.payment_status == 'done'&quot;]/div[hasclass('electronic_status')]" position="replace">
             <div class="electronic_status">
-                <t t-if="line.payment_method_id.use_payment_terminal === 'revolut' and line.amount &lt; 0">Refund Successful</t>
+                <t t-if="this.isSubmittedRefund(line)">Refund submitted — awaiting settlement</t>
+                <t t-elif="line.payment_method_id.use_payment_terminal === 'revolut' and line.amount &lt; 0">
+                    <t t-if="line.uiState.revolutSnapshot?.state === 'verified'">Refund Successful</t>
+                    <t t-else="">Refund recorded</t>
+                </t>
                 <t t-else="">Payment Successful</t>
             </div>
         </xpath>

@@ -177,7 +177,7 @@ class PosPayment(models.Model):
         # Native 18's [] loads every field. Operation models remain server-only;
         # exposing their unloaded relations makes native browser serialization
         # send False and attempt to detach immutable verified evidence.
-        names = super()._load_pos_data_fields(config_id) or list(self._fields)
+        names = super()._load_pos_data_fields(config_id) or self.check_field_access_rights("read", None)
         return [name for name in names
                 if name not in {"revolut_operation_id", "revolut_refund_operation_id"}]
 
@@ -242,8 +242,25 @@ class PosPayment(models.Model):
         self.check_access("unlink")
         with _revolut_mutation(self.env) as mutation:
             mutation.watch(self.pos_order_id)
-            if self.filtered(lambda payment: payment.revolut_operation_id or payment.revolut_refund_operation_id):
-                raise UserError(_("Verified Revolut payment evidence cannot be deleted."))
+            for payment in self:
+                refund = payment.revolut_refund_operation_id.sudo()
+                if payment.revolut_operation_id:
+                    raise UserError(_("Verified Revolut payment evidence cannot be deleted."))
+                if not refund:
+                    continue
+                if (mutation.payment_proofs.get(payment.id) != _payment_proof(payment)
+                        or refund.origin != "odoo" or refund.state != "failed" or refund.posted_while_processing
+                        or refund.pos_payment_id or payment.pos_order_id.state != "draft"
+                        or refund.order_uuid != payment.pos_order_id.uuid
+                        or refund.payment_line_uuid != payment.uuid
+                        or refund.revolut_order_id != payment.transaction_id):
+                    raise UserError(_("Only a definitively failed Revolut refund can be removed from a draft return."))
+                refund.with_env(self.env)._check_revolut_register_access()
+                payment.payment_method_id._check_refund_authority()
+                # Only this deletion releases native draft evidence. The failed
+                # attempt keeps its provider, order and tender identifiers.
+                mutation.payment_proofs.pop(payment.id, None)
+                mutation.raw_reference_proofs.pop(payment.id, None)
             from .cart_authorization import _authority_mutation, _tender_amount
             for payment in self:
                 order = payment.pos_order_id
@@ -298,7 +315,7 @@ class PosOrder(models.Model):
         operations = self._locked_revolut_operations_for_order(self.company_id.id, self.uuid)
         refunds = self.env["pos.revolut.refund.operation"].sudo().search([
             ("company_id", "=", self.company_id.id), ("order_uuid", "=", self.uuid),
-            ("state", "!=", "failed"),
+            "|", ("state", "!=", "failed"), ("posted_while_processing", "=", True),
         ])
         return bool(operations.filtered(lambda operation: not operation.retry_safe or operation.state == "verified") or refunds)
 
@@ -388,7 +405,7 @@ class PosOrder(models.Model):
             is_refund = operation and operation._name == "pos.revolut.refund.operation"
             expected = {
                 "revolut_operation_id": operation.id if operation and not is_refund and operation.state == "verified" else False,
-                "revolut_refund_operation_id": operation.id if operation and is_refund and operation.state == "verified" else False,
+                "revolut_refund_operation_id": operation.id if is_refund and (operation._can_validate_return() or operation.posted_while_processing) else False,
                 "revolut_order_id": operation.revolut_order_id if operation else False,
                 "revolut_payment_intent_id": operation.revolut_payment_intent_id if operation and not is_refund else False,
             }
@@ -448,7 +465,46 @@ class PosOrder(models.Model):
                 order._revolut_has_exposure() for order in moving | occupied
             ):
                 raise UserError(_("Reconcile the Revolut payment before moving an order into an occupied table."))
+            if values.get("state") == "cancel":
+                self._revolut_retire_draft_sale_tenders()
             return super().write(values)
+
+    def _revolut_draft_sale_payments(self):
+        self.ensure_one()
+        if self.state == "draft" and not self.is_refund and not self._revolut_return_source():
+            # A revoked grant can hide tenders on the cached payment_ids
+            # relation. Query the locked order directly, then restore the caller.
+            payments = self.env["pos.payment"].sudo().search([("pos_order_id", "=", self.id)])
+            if any(payment.payment_method_id.use_payment_terminal == "revolut" for payment in payments):
+                return payments.with_env(self.env)
+        return self.env["pos.payment"]
+
+    def _revolut_retire_draft_sale_tenders(self):
+        # Both core POS and pos_self_order cancel before native removal. Check
+        # and retire the original tender under the draft's mutation locks.
+        for order in self:
+            payments = order._revolut_draft_sale_payments()
+            if not payments:
+                continue
+            order.config_id._check_revolut_register_access(session=order.session_id, order=order)
+            if any(payment.payment_method_id.use_payment_terminal != "revolut" for payment in payments):
+                raise UserError(_("Resolve the other payment lines before removing this Revolut order."))
+            if order._revolut_has_exposure():
+                raise UserError(_("Reconcile the exposed Revolut operation before cancelling this order."))
+            payments.unlink()
+
+    @api.model
+    def remove_from_ui(self, server_ids):
+        drafts = self.search([("id", "in", server_ids), ("state", "=", "draft")], order="id")
+        with self.env.cr.savepoint():
+            ReturnAllocation(self.env).acquire_native_mutation(drafts)
+            # Keep the cancelled sale and its retired tender UUIDs. Native POS
+            # removes other drafts and installed addons keep their notifications.
+            sales = drafts.filtered(lambda order: order._revolut_draft_sale_payments())
+            if sales:
+                sales.write({"state": "cancel"})
+            removed_ids = super().remove_from_ui(server_ids)
+            return list(dict.fromkeys(sales.ids + removed_ids))
 
     def unlink(self):
         self.check_access("unlink")

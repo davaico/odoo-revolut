@@ -4,6 +4,13 @@ This branch supports initial installation into an existing native Odoo 18
 database and updates of this Odoo 18 candidate. It does not import payment
 history from an Odoo 19 installation or another integration.
 
+Version `18.0.1.0.13` queues a status check for older unresolved refunds that
+retain a Revolut processing reference after a timeout or interruption. It also
+rechecks affected pending refunds from `18.0.1.0.12` whose returns are still
+unposted. Once Revolut confirms processing or completion, the saved return can
+finish and the cashier can close the register. A timeout after fresh confirmation
+preserves acceptance. Reconciliation checks the original refund reference.
+
 1. Inventory unresolved payments, refunds and unfinished native returns. Preserve
    their references and the original Merchant credential authorities.
 2. Back up the database, filestore, addon and configuration. Verify restoration;
@@ -21,7 +28,8 @@ history from an Odoo 19 installation or another integration.
 
 6. Restart all workers and reload POS assets. Verify credential authorities,
    register grants, cron jobs, terminal connectivity and existing unresolved
-   attempts before permitting further payments.
+   attempts before permitting further payments. Keep the refund reconciliation
+   job active so it can follow pending refunds after registers close.
 
 Existing authorities retain the **Environment variable** source when upgrading
 to the version that adds database credentials. The update preserves their

@@ -16,7 +16,7 @@ import { PaymentInterface } from "@point_of_sale/app/payment/payment_interface";
 import { roundCurrency } from "@point_of_sale/app/models/utils/currency";
 import { floatIsZero, roundPrecision } from "@web/core/utils/numbers";
 import {
-    RevolutPaymentState, isRevolut, isRevolutRefund, orderActions,
+    RevolutPaymentState, canCompleteRevolutTender, isRevolut, isRevolutRefund, isSubmittedRefund, orderActions,
     paymentActions, paymentOutcome, paymentResponseSuccessful, restorePaymentLine,
 } from "./revolut_payment_state";
 
@@ -259,7 +259,7 @@ export class PaymentRevolut extends PaymentInterface {
         this.pos.models.loadData(missing, [], false);
         for (const payment of order.payment_ids.filter(isRevolut)) {
             const verified = payment.uiState.revolutSnapshot;
-            if (verified?.state === "verified" && payment.transaction_id === verified.payment_id &&
+            if (canCompleteRevolutTender(payment) && payment.transaction_id === verified.payment_id &&
                 payment.payment_ref_no === verified.order_id) {
                 // Cash-plan admission reloads saved fields before the local
                 // terminal receipt has been synced. Restore its verified
@@ -404,7 +404,9 @@ export class PaymentRevolut extends PaymentInterface {
         if (state === "checkout_restore_failed") {
             this.env.services.dialog.add(AlertDialog, {
                 title: _t("Revolut checkout recovery"),
-                body: _t("Revolut verified this payment or refund, but Odoo could not restore the checkout data. Reconnect, then choose Check status to finish this same sale or return. No new charge or refund will be sent."),
+                body: isSubmittedRefund(line)
+                    ? _t("Revolut accepted this refund. Reconnect and choose Check status to restore this return.")
+                    : _t("Revolut verified this payment or refund, but Odoo could not restore the checkout data. Reconnect, then choose Check status to finish this same sale or return. No new charge or refund will be sent."),
             });
             return;
         }
@@ -510,6 +512,44 @@ patch(PosPayment.prototype, {
 });
 
 patch(PosStore.prototype, {
+    async getClosePosInfo() {
+        // Closing totals can post a fully covered saved refund. Flush edits from
+        // this register first, including native payment/line removal commands.
+        const removed = this.getOrderIdsToDelete().filter(Number.isInteger);
+        if (removed.length) {
+            const refundIds = await this.data.call("pos.order", "search", [[
+                ["id", "in", removed], ["session_id", "=", this.session.id],
+                ["state", "=", "draft"], ["is_refund", "=", true],
+                ["payment_ids.payment_method_id.use_payment_terminal", "=", "revolut"],
+            ]]);
+            if (refundIds.length) {
+                await this.deleteOrders([], refundIds);
+                for (const id of refundIds) {
+                    this.pendingOrder.delete.delete(id);
+                }
+            }
+        }
+        const edited = this.models["pos.order"].filter((order) => {
+            if (!Number.isInteger(order.id) || order.session_id?.id !== this.session.id ||
+                order.state !== "draft" || removed.includes(order.id) || !order._isRefundOrder() ||
+                !(order.payment_ids.some(isRevolut) || order.revolut_has_authority_exposure)) {
+                return false;
+            }
+            return this.pendingOrder.write.has(order.id) || this.models.commands["pos.order"].update.has(order.id) ||
+                [order.lines, order.payment_ids].some((records) => records.some((record) =>
+                    !Number.isInteger(record.id) || record.models.commands[record.model.modelName].update.has(record.id))) ||
+                ["lines", "payment_ids"].some((field) =>
+                    order.getCommand("unlink", field)?.length || order.getCommand("delete", field)?.length);
+        });
+        if (edited.length) {
+            const synced = await this.syncAllOrders({ orders: edited, force: true, throw: true });
+            if (edited.some((order) => !synced?.some((saved) => saved.uuid === order.uuid))) {
+                throw new Error(_t("A return is still saving. Please try closing the register again."));
+            }
+        }
+        return super.getClosePosInfo(...arguments);
+    },
+
     async postSyncAllOrders(orders) {
         const result = await super.postSyncAllOrders(...arguments);
         for (const order of orders) {
@@ -671,6 +711,16 @@ patch(PosOrderline.prototype, {
 });
 
 patch(PosOrder.prototype, {
+    set_to_invoice(toInvoice) {
+        const changed = this.to_invoice !== toInvoice;
+        const result = super.set_to_invoice(...arguments);
+        if (changed && this.state === "draft" && Number.isInteger(this.id) &&
+            this.payment_ids.some(isRevolutRefund)) {
+            this.setDirty();
+        }
+        return result;
+    },
+
     _isRefundOrder() {
         // A cold draft load retains the original ID before its related
         // record is fetched. It must keep the native refund workflow.
@@ -817,13 +867,20 @@ patch(PaymentScreen.prototype, {
             // references with the saved waiting draft. Recover committed refund
             // evidence after those reads, before native checkout serializes it.
             for (const line of refunds) {
-                await line.payment_method_id.payment_terminal.paymentState.restore(order, line);
+                const observed = await line.payment_method_id.payment_terminal.paymentState.restore(order, line);
+                if (isSubmittedRefund(line) && !observed) {
+                    this.dialog.add(AlertDialog, {
+                        title: _t("Revolut refund"),
+                        body: _t("Reconnect to confirm this submitted refund can still be used for checkout."),
+                    });
+                    return false;
+                }
                 if (this.currentOrder !== order || order.state !== "draft" ||
                     !order.payment_ids.includes(line) || line.pos_order_id !== order) {
                     return false;
                 }
                 const snapshot = line.uiState.revolutSnapshot;
-                if (snapshot?.state === "verified" && snapshot.payment_id && snapshot.order_id &&
+                if (canCompleteRevolutTender(line) && snapshot.payment_id && snapshot.order_id &&
                     snapshot.operation_id === line.uiState.revolutOperationId &&
                     line.uiState.revolutCheckoutRestored === true) {
                     restored.push({ line, snapshot });
@@ -886,9 +943,11 @@ patch(PaymentScreen.prototype, {
         this.numberBuffer.capture();
         order.payment_ids.forEach((payment) => { payment.can_be_reversed = false; });
         const successful = await line.pay();
-        if (successful && order.is_paid() && this.pos.config.auto_validate_terminal_payment &&
+        if (successful && order.is_paid() &&
+            order.get_due() === 0 &&
+            !orderActions(order).blocksCheckout &&
             this.pos.get_order()?.uuid === order.uuid) {
-            this.validateOrder(false);
+            await this.validateOrder(false);
         }
     },
 
@@ -961,9 +1020,12 @@ patch(PaymentScreen.prototype, {
 });
 
 patch(PaymentScreenPaymentLines.prototype, {
+    isSubmittedRefund,
     revolutPaymentStatus(line) {
         if (paymentOutcome(line) === "checkout_restore_failed") {
-            return _t("Verified — reconnect and Check status to restore checkout");
+            return isSubmittedRefund(line)
+                ? _t("Refund submitted — reconnect and Check status to restore checkout")
+                : _t("Verified — reconnect and Check status to restore checkout");
         }
         if (line.uiState.revolutSnapshot?.awaiting_tip_details) {
             return _t("Payment received — verifying payment details");
