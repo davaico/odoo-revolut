@@ -37,6 +37,7 @@ class PosRevolutRefundOperation(models.Model):
     pos_payment_id = fields.Many2one("pos.payment", readonly=True, ondelete="restrict")
     display_return_id = fields.Many2one("pos.order", string="Odoo Return", compute="_compute_return_display")
     native_completion_label = fields.Char(string="Native completion", compute="_compute_return_display")
+    submitted_for_settlement = fields.Boolean(compute="_compute_return_display")
     order_uuid = fields.Char(readonly=True, index=True)
     payment_line_uuid = fields.Char(readonly=True, index=True)
     amount = fields.Monetary(required=True, readonly=True)
@@ -67,6 +68,7 @@ class PosRevolutRefundOperation(models.Model):
     provider_state = fields.Char(readonly=True)
     local_outcome = fields.Char(readonly=True)
     dispatched_at = fields.Datetime(required=True, readonly=True, default=fields.Datetime.now)
+    posted_while_processing = fields.Boolean(string="Return posted while processing", readonly=True, copy=False)
     verified_at = fields.Datetime(readonly=True)
     next_reconcile_at = fields.Datetime(readonly=True, default=fields.Datetime.now, index=True)
     reconcile_failures = fields.Integer(readonly=True, default=0)
@@ -77,6 +79,10 @@ class PosRevolutRefundOperation(models.Model):
         ("unique_provider","UNIQUE(revolut_order_id)", "A Revolut refund can only be linked once."),
         ("unique_payment","UNIQUE(pos_payment_id)", "A refund can only settle one payment."),
         ("positive_amount","CHECK(amount_minor > 0)", "Refund amounts must be positive."),
+        ("posted_refund_links",
+         "CHECK(NOT posted_while_processing OR (origin = 'odoo' AND revolut_order_id IS NOT NULL "
+         "AND pos_order_id IS NOT NULL AND pos_payment_id IS NOT NULL))",
+         "A return posted during processing must retain its Odoo payment and Revolut refund reference."),
         ("origin_identity",
             "CHECK((origin = 'odoo' AND order_uuid IS NOT NULL AND payment_line_uuid IS NOT NULL "
             "AND financial_snapshot IS NOT NULL AND idempotency_key IS NOT NULL) OR "
@@ -99,7 +105,9 @@ class PosRevolutRefundOperation(models.Model):
         ),
     ]
 
-    @api.depends("pos_order_id", "pos_order_id.state", "order_uuid", "pos_session_id", "state", "origin", "native_reconciliation_status")
+    @api.depends("pos_order_id", "pos_order_id.state", "order_uuid", "pos_session_id", "state",
+                 "origin", "native_reconciliation_status", "revolut_order_id", "provider_state",
+                 "posted_while_processing")
     def _compute_return_display(self):
         # Display recovery is not settlement evidence. Search as the current
         # user, preserving native order rules as well as register visibility.
@@ -114,9 +122,17 @@ class PosRevolutRefundOperation(models.Model):
                 ], limit=1)
             refund.display_return_id = order
             label = labels.get(refund.native_reconciliation_status)
-            if refund.origin == "odoo" and refund.state != "failed":
+            submitted = refund._is_submitted()
+            refund.submitted_for_settlement = submitted
+            if refund.posted_while_processing and refund.state == "failed":
+                label = _("Refund settlement failed — manager review required")
+            elif refund.posted_while_processing and refund.state != "verified":
+                label = _("Native return completed — awaiting refund settlement")
+            elif refund.origin == "odoo" and refund.state != "failed":
                 if order and order.state in ("paid", "done", "invoiced"):
                     label = _("Native return completed")
+                elif submitted:
+                    label = _("Refund submitted — native return awaiting validation")
                 elif refund.state != "verified":
                     label = _("Return awaiting refund confirmation")
                 else:
@@ -191,10 +207,32 @@ class PosRevolutRefundOperation(models.Model):
         if session.config_id != self.original_operation_id.pos_config_id:
             raise AccessError(_("The refund belongs to another Point of Sale register."))
 
+    @api.model
+    def _saved_return_session_domain(self, session, payments):
+        # Recovery preserves the original session. Only a native tender already
+        # linked to that allocation can carry it into a later register session.
+        return [
+            ("company_id", "=", session.company_id.id), ("currency_id", "=", session.currency_id.id),
+            ("pos_session_id.config_id", "=", session.config_id.id),
+            "|", ("pos_session_id", "=", session.id),
+            "&", ("pos_session_id.state", "=", "closed"),
+                 ("id", "in", payments.sudo().revolut_refund_operation_id.ids),
+        ]
+
+    def _is_submitted(self):
+        """Processing is recorded only after validating the exact provider refund."""
+        self.ensure_one()
+        return bool(self.origin == "odoo" and self.state == "pending"
+                    and self.provider_state == "processing" and self.revolut_order_id)
+
+    def _can_validate_return(self):
+        self.ensure_one()
+        return self.state == "verified" or self._is_submitted()
+
     def _snapshot(self):
         self.ensure_one()
         return {
-            "operation_id": self.id, "kind": "refund",
+            "operation_id": self.id, "kind": "refund", "submitted": self._is_submitted(),
             "origin": self.origin,
             "native_reconciliation_status": self.native_reconciliation_status,
             "state": "unresolved" if self.state == "dispatching" else self.state,
@@ -247,16 +285,16 @@ class PosRevolutRefundOperation(models.Model):
         return {"type": "ir.actions.client", "tag": "reload"}
 
     def action_recover_return(self):
-        """Restore an Odoo-origin return draft using its verified allocations.
+        """Restore an Odoo-origin return draft using its accepted allocations.
 
-        The provider refund is already complete. Recovery saves native review
+        The provider has accepted the refund. Recovery saves native review
         data only; cashier validation still owns stock and accounting effects.
         """
         self.ensure_one()
         self.payment_method_id._check_refund_authority()
         self._check_revolut_register_access()
-        if self.origin != "odoo" or self.state != "verified":
-            raise UserError(_("Only a completed Odoo refund can recover its original return."))
+        if self.origin != "odoo" or not self._can_validate_return():
+            raise UserError(_("Only a submitted or completed Odoo refund can recover its original return."))
         with self.env.cr.savepoint():
             order_domain = [("company_id", "=", self.company_id.id), ("uuid", "=", self.order_uuid)]
             existing = self.env["pos.order"].sudo().search(order_domain, limit=1).with_env(self.env)
@@ -487,8 +525,13 @@ class PosPaymentMethod(models.Model):
                     if authenticated_detail is not None:
                         operation._record_provider_refund_time(authenticated_detail)
                     if operation.state not in {"verified", "failed"}:
-                        final = values.get("state") in {"verified", "failed"}
+                        state = values["state"]
                         cause = values.get("local_outcome")
+                        # A missing observation cannot revoke a validated processing response.
+                        # Use the locked row so a stale timeout never revives a failed refund.
+                        if state == "unresolved" and cause in {"interrupted", "timed_out"} and operation._is_submitted():
+                            state = "pending"
+                        final = state in {"verified", "failed"}
                         failures = operation.reconcile_failures
                         if cause == "interrupted":
                             failures += 1
@@ -498,11 +541,11 @@ class PosPaymentMethod(models.Model):
                         else:
                             failures, delay = 0, 30
                         operation.write({
-                            **values, "reconcile_failures": 0 if final else failures,
+                            **values, "state": state, "reconcile_failures": 0 if final else failures,
                             "next_reconcile_at": False if final else fields.Datetime.now() + timedelta(seconds=delay),
                         })
                         if cause in {"unknown", "interrupted"}:
-                            _logger.warning("Revolut refund operation %s remains unresolved (%s)", operation.id, cause)
+                            _logger.warning("Revolut refund operation %s status check did not establish settlement (%s)", operation.id, cause)
                     snapshot = operation._snapshot()
                     cursor.commit()
                     return snapshot
@@ -529,6 +572,31 @@ class PosPaymentMethod(models.Model):
             raise ValueError("refund outcome is not established")
 
     def revolut_find_refund(self, order_uuid, payment_line_uuid):
+        if not self.env.user.has_group("point_of_sale.group_pos_manager"):
+            # A cashier can explicitly validate a saved mixed-tender return once
+            # its card refund is accepted. Native closing cannot confirm cash.
+            self.ensure_one()
+            self.check_access("read")
+            if not isinstance(order_uuid, str) or not isinstance(payment_line_uuid, str):
+                raise UserError(_("The refund identifiers are invalid."))
+            payment = self.env["pos.payment"].search([
+                ("uuid", "=", payment_line_uuid), ("payment_method_id", "=", self.id),
+                ("pos_order_id.uuid", "=", order_uuid), ("pos_order_id.state", "=", "draft"),
+                ("pos_order_id.session_id.state", "=", "opened"),
+            ], limit=1)
+            if payment:
+                order = payment.pos_order_id
+                order.config_id._check_revolut_register_access(session=order.session_id, order=order)
+                refunds = self.env["pos.revolut.refund.operation"].sudo()
+                refund = refunds.search(refunds._saved_return_session_domain(order.session_id, payment) + [
+                    ("payment_method_id", "=", self.id), ("origin", "=", "odoo"),
+                    ("order_uuid", "=", order_uuid), ("payment_line_uuid", "=", payment_line_uuid),
+                ], limit=1)
+                if (refund and refund._can_validate_return()
+                        and ReturnAllocation(self.env)._native_payment_matches(payment.sudo(), refund, order)):
+                    refund.original_operation_id.with_env(self.env)._check_revolut_register_access()
+                    return refund._snapshot()
+            raise AccessError(_("No accepted Revolut refund is available for this return payment."))
         result = self._read_refund_owned(order_uuid=order_uuid, payment_line_uuid=payment_line_uuid)
         return result["snapshot"] if result else False
 
@@ -627,10 +695,11 @@ class PosPaymentMethod(models.Model):
             if values["state"] == "verified":
                 values["verified_at"] = fields.Datetime.now()
             return self._update_refund_owned(operation_id, values)
-        except requests.RequestException:
-            return self._update_refund_owned(operation_id, {"state": "unresolved", "local_outcome": "interrupted"})
+        # requests' JSONDecodeError is both a ValueError and a RequestException.
         except (UserError, ValueError):
             return self._update_refund_owned(operation_id, {"state": "unresolved", "local_outcome": "unknown"})
+        except requests.RequestException:
+            return self._update_refund_owned(operation_id, {"state": "unresolved", "local_outcome": "interrupted"})
 
     def revolut_mark_refund_timeout(self, operation_id, order_uuid, payment_line_uuid):
         operation = self._read_refund_owned(operation_id, order_uuid, payment_line_uuid)

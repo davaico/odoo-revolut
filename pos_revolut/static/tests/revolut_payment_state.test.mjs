@@ -161,6 +161,67 @@ test("startup recovers a saved verified refund and its checked total without dis
     assert.deepEqual(calls, [{ method: "revolut_find_refund", args: [[7], "order-1", "line-1"] }]);
 });
 
+const submittedRefund = {
+    ...recoveredRefund, state: "pending", provider_state: "processing", submitted: true,
+};
+
+test("a submitted refund restores checkout references on acceptance without waiting for settlement", async () => {
+    const { state, order, line, calls } = fixture({
+        refund: true,
+        chooseAllocation: async () => ({ operationId: 10, amount: 10.03 }),
+        call(method) {
+            if (method === "revolut_refund_sources") {
+                return [{ operation_id: 10, remaining_minor: 1003 }];
+            }
+            return method === "revolut_start_refund" && submittedRefund;
+        },
+    });
+    assert.equal(await state.request(order, line), true);
+    assert.deepEqual(calls.map(({ method }) => method), [
+        "revolut_find_refund", "revolut_refund_sources", "revolut_start_refund",
+    ]);
+    assert.equal(line.transaction_id, "refund-20");
+    assert.equal(line.payment_ref_no, "refund-20");
+    assert.equal(paymentOutcome(line), "submitted");
+    assert.equal(line.get_payment_status(), "done");
+    assert.equal(paymentActions(line).canDelete, false);
+    assert.equal(paymentActions(line).canEditAmount, false);
+    assert.equal(orderActions(order).blocksCheckout, false);
+    assert.equal(order.revolut_payable_target, -10.03);
+});
+
+test("reopening a submitted refund finds the same allocation and a later failure blocks draft checkout", async () => {
+    let observation = { ...submittedRefund, local_outcome: "interrupted" };
+    const { state, order, line, calls } = savedRefund({ call: () => observation });
+    await state.restore(order, line);
+    assert.equal(paymentOutcome(line), "submitted");
+    assert.equal(line.get_payment_status(), "done");
+    assert.equal(orderActions(order).blocksCheckout, false);
+    observation = { ...submittedRefund, state: "failed", submitted: false };
+    await state.restore(order, line);
+    assert.equal(paymentOutcome(line), "failed");
+    assert.equal(line.get_payment_status(), "retry");
+    assert.equal(orderActions(order).blocksCheckout, true);
+    state.remember(line, submittedRefund);
+    assert.equal(paymentOutcome(line), "failed");
+    assert.deepEqual(calls.map(({ method }) => method), ["revolut_find_refund", "revolut_find_refund"]);
+});
+
+test("pending sales and refunds without server acceptance or references stay blocked", () => {
+    for (const [refund, snapshot] of [
+        [false, submittedRefund],
+        [true, { ...submittedRefund, submitted: false }],
+        [true, { ...submittedRefund, order_id: false }],
+        [true, { ...submittedRefund, state: "unresolved" }],
+    ]) {
+        const { state, line, order } = fixture({ refund });
+        state.remember(line, snapshot);
+        line.uiState.revolutCheckoutRestored = true;
+        assert.equal(paymentResponseSuccessful(line, true), false);
+        assert.equal(orderActions(order).blocksCheckout, true);
+    }
+});
+
 for (const outcome of ["pending", "unresolved", "failed"]) {
     test(`startup restores a saved ${outcome} refund without polling or replacing its allocation`, async () => {
         const { state, order, line, calls, errors } = savedRefund({
