@@ -224,8 +224,25 @@ class PosPayment(models.Model):
         self.check_access("unlink")
         with _revolut_mutation(self.env) as mutation:
             mutation.watch(self.pos_order_id)
-            if self.filtered(lambda payment: payment.revolut_operation_id or payment.revolut_refund_operation_id):
-                raise UserError(_("Verified Revolut payment evidence cannot be deleted."))
+            for payment in self:
+                refund = payment.revolut_refund_operation_id.sudo()
+                if payment.revolut_operation_id:
+                    raise UserError(_("Verified Revolut payment evidence cannot be deleted."))
+                if not refund:
+                    continue
+                if (mutation.payment_proofs.get(payment.id) != _payment_proof(payment)
+                        or refund.origin != "odoo" or refund.state != "failed" or refund.posted_while_processing
+                        or refund.pos_payment_id or payment.pos_order_id.state != "draft"
+                        or refund.order_uuid != payment.pos_order_id.uuid
+                        or refund.payment_line_uuid != payment.uuid
+                        or refund.revolut_order_id != payment.transaction_id):
+                    raise UserError(_("Only a definitively failed Revolut refund can be removed from a draft return."))
+                refund.with_env(self.env)._check_revolut_register_access()
+                payment.payment_method_id._check_refund_authority()
+                # Only this deletion releases native draft evidence. The failed
+                # attempt keeps its provider, order and tender identifiers.
+                mutation.payment_proofs.pop(payment.id, None)
+                mutation.raw_reference_proofs.pop(payment.id, None)
             from .cart_authorization import _authority_mutation, _tender_amount
             for payment in self:
                 order = payment.pos_order_id
@@ -268,7 +285,7 @@ class PosOrder(models.Model):
         operations = self._locked_revolut_operations_for_order(self.company_id.id, self.uuid)
         refunds = self.env["pos.revolut.refund.operation"].sudo().search([
             ("company_id", "=", self.company_id.id), ("order_uuid", "=", self.uuid),
-            ("state", "!=", "failed"),
+            "|", ("state", "!=", "failed"), ("posted_while_processing", "=", True),
         ])
         return bool(operations.filtered(lambda operation: not operation.retry_safe or operation.state == "verified") or refunds)
 
@@ -356,7 +373,7 @@ class PosOrder(models.Model):
             is_refund = operation and operation._name == "pos.revolut.refund.operation"
             expected = {
                 "revolut_operation_id": operation.id if operation and not is_refund and operation.state == "verified" else False,
-                "revolut_refund_operation_id": operation.id if operation and is_refund and operation.state == "verified" else False,
+                "revolut_refund_operation_id": operation.id if is_refund and (operation._can_validate_return() or operation.posted_while_processing) else False,
                 "revolut_order_id": operation.revolut_order_id if operation else False,
                 "revolut_payment_intent_id": operation.revolut_payment_intent_id if operation and not is_refund else False,
             }

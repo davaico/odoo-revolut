@@ -1,6 +1,6 @@
 # Use POS Revolut
 
-Complete [register setup](installation.md) first. Cashiers need a backend-user register grant; refunds and manual reconciliation require a POS manager with that grant.
+Complete [register setup](installation.md) first. A cashier with access to the register can close it while refunds are settling. A POS manager with register access can issue a new Revolut refund or investigate one that failed.
 
 ## Take a payment
 
@@ -42,13 +42,15 @@ Timed Takeout needs an available pickup date/time before collection. Choose anot
 2. Choose an original Revolut method on the payment screen and click **Refund**.
 3. Select the original payment. Review **Base refund amount** and **Terminal tip refund amount**, then **Confirm refund allocation**. For a full refund, return all eligible goods and include the remaining tip you intend to refund.
 4. Add a line for each further original payment. Refund cash/manual portions through their original tender with negative amounts.
-5. Wait for verified success, then validate the saved return when all tenders are complete. Provider acceptance can still mean processing.
+5. When Revolut accepts the card refund and all tenders are covered, the POS finishes the return automatically. For a split return, finish any outstanding cash or other tender first. If checkout was interrupted, a cashier with register access can reopen the saved return, confirm the manual reimbursement, and select **Validate**.
 
 Preserve original prices, discounts, taxes and currency. Refund limits include original quantities, tender balances, and pending/uncertain reservations. A zero-value adjustment needs no reimbursement or balancing tender.
 
 After a timeout/reload, keep the saved return and **Check status** on the same line. Replace only a confirmed failed allocation when permitted; never repeat completed or uncertain refunds.
 
-In **Point of Sale → Revolut Refunds**, **Refund Status** describes the money and **Odoo Return** links the native return. **Recover return** resumes the original saved return or reconstructs a genuinely missing older return without refunding again. After backend status verification, recovery applies the completed card refund to its original waiting tender. Review and validate the same draft in the register; complete any outstanding Cash portion explicitly. A completed return opens for review. Closed-session recovery uses a new session on the same authorized register. Uncertain refunds and unfinished returns can block register closure.
+At the end of the day, close the register as usual. A refund marked **Pending** in **Point of Sale → Revolut Refunds** can settle after the register closes. Odoo follows the original refund and updates the same row to **Completed** when Revolut confirms it. If Revolut reports failure or cancellation, the row shows **Failed**. A manager can open it to reconcile the reimbursement against the posted return.
+
+If a refund request was interrupted and Odoo cannot confirm Revolut accepted it, keep the same return and use **Check status**. **Recover return** in Revolut Refunds opens the original return if you need to finish an outstanding tender.
 
 ## Refunds issued from Revolut
 

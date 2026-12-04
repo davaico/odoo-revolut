@@ -757,6 +757,81 @@ class RevolutPaymentOperation(models.Model):
 class PosSession(models.Model):
     _inherit = 'pos.session'
 
+    def _finish_submitted_returns(self):
+        """Post fully covered, saved card returns before native closing totals."""
+        from .pos_order import _revolut_mutation
+        from .return_allocation import ReturnAllocation
+
+        self.ensure_one()
+        self.check_access("write")
+        if self.state != "opened":
+            return
+        drafts = self.env["pos.order"].search([
+            ("session_id", "=", self.id), ("state", "=", "draft"),
+            ("lines.refunded_orderline_id", "!=", False), ("uuid", "!=", False),
+        ])
+        if not drafts:
+            return
+        ledger = self.env["pos.revolut.refund.operation"].sudo()
+        refunds = ledger.search(ledger._saved_return_session_domain(self, drafts.payment_ids) + [
+            ("order_uuid", "in", drafts.mapped("uuid")),
+            ("state", "!=", "failed"),
+        ])
+        by_return = refunds.grouped("order_uuid")
+        for order in drafts:
+            allocations = by_return.get(order.uuid)
+            if not allocations or any(refund.origin != "odoo" or not refund._can_validate_return()
+                                      for refund in allocations):
+                continue
+            self.config_id._check_revolut_register_access(session=self, order=order)
+            order.check_access("write")
+            if (set(order.payment_ids.mapped("uuid")) != set(allocations.mapped("payment_line_uuid"))
+                    or order.currency_id.compare_amounts(sum(order.payment_ids.mapped("amount")), order.amount_total)):
+                continue
+            # The usual native validators compare the saved refund snapshot,
+            # source, currency, quantities, provider references and tender amounts.
+            with _revolut_mutation(self.env) as mutation:
+                mutation.watch(order)
+                if (order.state != "draft" or order.shipping_date or order.to_invoice and not order.partner_id
+                        or allocations.original_order_id.account_move and not order.to_invoice):
+                    continue
+                # Preserve native Odoo 19 preset checkout requirements when
+                # finishing a saved return without a payment screen.
+                preset = order.preset_id
+                if (preset.identification == "name" and not (order.floating_order_name or order.partner_id)
+                        or preset.identification == "address" and not (order.partner_id.street or order.partner_id.street2)
+                        or preset.use_timing and not order.preset_time):
+                    continue
+                for line in order.lines:
+                    allocations[0]._check_selected_lots(
+                        line.refunded_orderline_id, abs(Decimal(str(line.qty))),
+                        line.pack_lot_ids.mapped("lot_name"), order)
+                for allocation in allocations:
+                    payment = order.payment_ids.filtered(lambda line: line.uuid == allocation.payment_line_uuid)
+                    if len(payment) != 1 or not ReturnAllocation(self.env)._native_payment_matches(
+                            payment.sudo(), allocation, order):
+                        raise UserError(_("The saved return does not match its Revolut refund."))
+                    payment.write({"payment_status": "done", "transaction_id": allocation.revolut_order_id,
+                                   "payment_ref_no": allocation.revolut_order_id})
+                order._compute_prices()
+                order._check_revolut_order()
+                order._process_saved_order(False)
+                if order.state not in {"paid", "done"}:
+                    raise UserError(_("Odoo could not finish this Revolut return."))
+
+    def get_closing_control_data(self):
+        self._finish_submitted_returns()
+        return super().get_closing_control_data()
+
+    def _cannot_close_session(self, bank_payment_method_diffs=None):
+        self._finish_submitted_returns()
+        return super()._cannot_close_session(bank_payment_method_diffs)
+
+    def action_pos_session_closing_control(self, *args, **kwargs):
+        for session in self:
+            session._finish_submitted_returns()
+        return super().action_pos_session_closing_control(*args, **kwargs)
+
     def write(self, values):
         if values.get('state') in {'closing_control','closed'}:
             from .return_allocation import ReturnAllocation
@@ -767,7 +842,7 @@ class PosSession(models.Model):
                 if any((not op.retry_safe and op.state != 'verified') or (op.state == 'verified' and (not op.pos_payment_id or op.pos_order_id.state == 'draft')) for op in operations):
                     raise UserError(_('Reconcile or settle the original Revolut payments before closing this session.'))
                 if any(refund.state != 'failed' and (
-                    refund.state != 'verified' or not refund.pos_payment_id
+                    (refund.state != 'verified' and not refund.posted_while_processing) or not refund.pos_payment_id
                     or refund.pos_order_id.state not in {'paid', 'done', 'invoiced'}
                 ) for refund in refunds):
                     raise UserError(_('Reconcile or settle the original Revolut refunds before closing this session.'))

@@ -301,7 +301,7 @@ class ReturnAllocation:
                 and not payment.revolut_operation_id
                 and payment.transaction_id in (False, refund.revolut_order_id)
                 and payment.payment_ref_no in (False, refund.revolut_order_id)
-                and (order.state == "draft" or refund.state == "verified"
+                and (order.state == "draft" or refund._can_validate_return()
                      and payment.transaction_id == refund.revolut_order_id))
 
     def _normalize_return(self, data, *, native_order=False):
@@ -705,7 +705,8 @@ class ReturnAllocation:
     def _source_capacity(self, source):
         base, tip, explicit = self._source_components(source)
         refunds = self.env["pos.revolut.refund.operation"].sudo().search([
-            ("original_operation_id", "=", source.id), ("state", "!=", "failed"),
+            ("original_operation_id", "=", source.id),
+            "|", ("state", "!=", "failed"), ("posted_while_processing", "=", True),
         ])
         return self._capacity(source._revolut_paid_minor(), base, tip, refunds), refunds, explicit
 
@@ -766,8 +767,8 @@ class ReturnAllocation:
         refund.ensure_one()
         refund.payment_method_id._check_refund_authority()
         refund._check_revolut_register_access()
-        if refund.origin != "odoo" or refund.state != "verified":
-            raise UserError(_("Only a completed Odoo refund can recover its original return."))
+        if refund.origin != "odoo" or not refund._can_validate_return():
+            raise UserError(_("Only a submitted or completed Odoo refund can recover its original return."))
         if not session:
             raise UserError(_("Open the original Point of Sale register before recovering this return."))
         session.config_id._check_revolut_register_access(session=session)
@@ -778,8 +779,8 @@ class ReturnAllocation:
             ("company_id", "=", refund.company_id.id), ("uuid", "=", refund.order_uuid)], limit=1)
         self.acquire(session, refund.company_id.id, refund.order_uuid,
                      refund.original_order_id | existing, refunds=refund)
-        if refund.origin != "odoo" or refund.state != "verified":
-            raise UserError(_("Only a completed Odoo refund can recover its original return."))
+        if refund.origin != "odoo" or not refund._can_validate_return():
+            raise UserError(_("Only a submitted or completed Odoo refund can recover its original return."))
         refunds = self.env["pos.revolut.refund.operation"].sudo().search([
             ("company_id", "=", refund.company_id.id), ("order_uuid", "=", refund.order_uuid),
             ("state", "!=", "failed"),
@@ -791,7 +792,7 @@ class ReturnAllocation:
         for sibling in refunds.with_env(self.env):
             sibling.payment_method_id._check_refund_authority()
             sibling._check_revolut_register_access()
-        if any(sibling.state != "verified" or not sibling.revolut_order_id
+        if any(not sibling._can_validate_return() or not sibling.revolut_order_id
                or (sibling.origin == "external" and (
                    sibling.provider_state != "completed" or not sibling.verified_at)) for sibling in refunds):
             raise UserError(_("Reconcile every refund allocation before recovering this return."))
@@ -1041,7 +1042,7 @@ class ReturnAllocation:
         ])
         if any(item.financial_snapshot != snapshot
                or (item.pos_session_id != session and (
-                   item.state != "verified"
+                   not item._can_validate_return()
                    or item.pos_session_id.state != "closed"
                    or session.state != "opened"
                    or item.pos_session_id.config_id != session.config_id
@@ -1077,7 +1078,7 @@ class ReturnAllocation:
             verified_before_claim=verified_before_claim,
             pending_refunds_before_claim=tuple(
                 {"order_id": item.revolut_order_id, "amount_minor": item.amount_minor}
-                for item in source_refunds if item.state != "verified" and item.revolut_order_id
+                for item in source_refunds if item.state not in {"verified", "failed"} and item.revolut_order_id
             ),
         )
 
@@ -1170,8 +1171,15 @@ class ReturnAllocation:
         if not refunds and not source_revolut and not negative_revolut:
             return None
         session.config_id._check_revolut_register_access(session=session, order=existing_order)
-        for refund in refunds.with_env(self.env):
-            refund._check_revolut_register_access()
+        for refund in refunds:
+            if refund.origin == "external":
+                refund.with_env(self.env)._check_revolut_register_access()
+            else:
+                # A cashier may post or close an already authorized native return.
+                # Internal refund records remain restricted to managers.
+                refund.original_operation_id.with_env(self.env)._check_revolut_register_access()
+                refund.pos_session_id.config_id.with_env(self.env)._check_revolut_register_access(
+                    session=refund.pos_session_id, order=existing_order)
         # Native draft construction may not yet have complete financial lines.
         # Acquire from identity pointers, then distinguish preparation from settlement.
         self.acquire_native_creation([order])
@@ -1201,30 +1209,45 @@ class ReturnAllocation:
         self._check_total(snapshot, original, session.currency_id, -total_minor, order_uuid,
                           frozen_total=decision.total_minor)
         total_minor = -decision.total_minor
-        active = refunds.filtered(lambda item: item.state != "failed")
+        active = refunds.filtered(lambda item: item.state != "failed" or item.posted_while_processing)
         for source in active.original_operation_id:
             source_capacity, _claimed, _explicit = self._source_capacity(source)
             source_capacity.check(
                 component_error=_("The original payment has insufficient refundable base or terminal tip balance."),
                 gross_error=_("The original Revolut payment has insufficient refundable balance."))
-        verified = refunds.browse()
+        accepted = refunds.browse()
         for refund in refunds:
-            refund.payment_method_id._check_refund_authority()
+            if refund.origin == "external":
+                refund.payment_method_id._check_refund_authority()
             payment = payments.get(refund.payment_line_uuid)
-            if refund.state == "failed":
+            posted = refund.posted_while_processing
+            if posted and (order.get("state") not in {"paid", "done", "invoiced"}
+                           or not existing_order or refund.pos_order_id != existing_order
+                           or not payment or payment.get("id") != refund.pos_payment_id.id):
+                raise UserError(_("Keep the posted Revolut refund on its original return and payment."))
+            if refund.state == "failed" and not posted:
                 if payment and payment.get("payment_status") == "done":
                     raise UserError(_("A failed Revolut refund cannot complete a return payment."))
                 continue
             if refund.origin == "external" and refund.state == "verified" and (refund.provider_state != "completed" or not refund.verified_at):
                 raise UserError(_("An external refund requires authoritative successful financial evidence."))
+            # Closing promotes paid orders to done after the session leaves opened.
+            # A recovered refund must already be bound to this exact posted tender.
+            bound_posted_return = (
+                existing_order and existing_order.state in {"paid", "done", "invoiced"}
+                and order.get("state") in {"paid", "done", "invoiced"}
+                and refund.pos_order_id == existing_order and refund.pos_payment_id
+                and payment and payment.get("id") == refund.pos_payment_id.id
+            )
             # A verified refund can outlive its closed POS session. Keep its
             # original allocation fixed while allowing the same register to finish.
             if (not payment or snapshot != refund.financial_snapshot
                     or refund.original_order_id != original
                     or (refund.pos_session_id != session and (
-                        (refund.state != "verified" and not (refund.origin == "external" and order.get("state") == "draft"))
+                        (not refund._can_validate_return() and not posted and not (refund.origin == "external" and order.get("state") == "draft"))
                         or (refund.pos_session_id.state != "closed" and refund.origin != "external")
-                        or (session.state != "opened" and not (refund.origin == "external" and existing_order and existing_order.state in {"paid", "done", "invoiced"}))
+                        or (session.state != "opened" and not bound_posted_return
+                            and not (refund.origin == "external" and existing_order and existing_order.state in {"paid", "done", "invoiced"}))
                         or refund.pos_session_id.config_id != session.config_id
                     ))
                     or refund.currency_id != session.currency_id
@@ -1234,13 +1257,15 @@ class ReturnAllocation:
                     or payment.get("payment_method_id") != refund.payment_method_id.id
                     or normalize(session.currency_id, payment.get("amount"))[1] != -refund.amount_minor):
                 raise UserError(_("The return changed after a Revolut refund allocation was reserved."))
-            if refund.state != "verified":
+            if refund._is_submitted() and order.get("state") == "draft" and payment.get("payment_status") != "done":
+                continue
+            if not posted and not refund._can_validate_return():
                 if order.get("state") != "draft" or payment.get("payment_status") == "done":
-                    raise UserError(_("Only completed Revolut refunds can complete this return."))
+                    raise UserError(_("Only submitted or completed Revolut refunds can complete this return."))
                 continue
             if payment.get("payment_status") != "done" or payment.get("transaction_id") != refund.revolut_order_id:
                 raise UserError(_("The refund payment details do not match Revolut verification."))
-            verified |= refund
+            accepted |= refund
         capacity = self._capacity(decision.total_minor, decision.base_minor, decision.tip_minor, active)
         capacity.check(component_error=_("Refund base and terminal tip allocations exceed the original return lines."),
                        gross_error=_("Revolut allocations exceed the return total."))
@@ -1284,11 +1309,11 @@ class ReturnAllocation:
             if prior_minor + current_minor > original_minor:
                 raise UserError(_("The non-Revolut refund exceeds its original tender."))
         if order.get("state") != "draft":
-            if len(verified) != len(active):
+            if len(accepted) != len(active):
                 raise UserError(_("Reconcile every Revolut allocation before completing the return."))
             if sum(normalize(session.currency_id, item.get("amount"))[1] for item in payments.values()) != total_minor:
                 raise UserError(_("Return allocations do not match the requested return total."))
-        return verified
+        return accepted
 
     def link_settled_refunds(self, refunds, pos_order):
         for refund in refunds:
@@ -1299,7 +1324,15 @@ class ReturnAllocation:
                            "transaction_id": refund.revolut_order_id,
                            "revolut_order_id": refund.revolut_order_id,
                            "payment_ref_no": refund.revolut_order_id})
-            refund.write({"pos_order_id": pos_order.id, "pos_payment_id": payment.id})
+            # A saved draft can still receive a definitive provider failure.
+            # Its payment points to the immutable attempt; create the reverse
+            # foreign keys only when posting, so a failed draft tender is removable.
+            if refund._is_submitted() and pos_order.state == "draft":
+                continue
+            links = {"pos_order_id": pos_order.id, "pos_payment_id": payment.id}
+            if refund._is_submitted() and pos_order.state in {"paid", "done", "invoiced"}:
+                links["posted_while_processing"] = True
+            refund.write(links)
 
     def _acquire_sources_and_refunds(self, sources, refunds=None):
         """Compatible suffix for discovery, which never requests earlier locks."""
