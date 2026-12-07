@@ -83,6 +83,76 @@ class TestRevolutCartAuthority(TerminalTipFixtures, TestPointOfSaleCommon):
             [{'uuid': uuid or self.line_uuid, 'payment_method_id': self.method.id, 'amount': amount}],
         )
 
+    def _loyalty_percentage_line(self, taxes, applicability='order'):
+        if 'reward_id' not in self.env['pos.order.line']._fields:
+            self.skipTest('Requires native pos_loyalty')
+        programs = self.env['loyalty.program']
+        program = programs.browse(programs.create_from_template('loyalty')['res_id'])
+        program.write({'pos_ok': True, 'company_id': self.company.id,
+                       'pos_config_ids': [Command.set(self.pos_config.ids)]})
+        reward = program.reward_ids.ensure_one()
+        reward.write({'discount_mode': 'percent', 'discount': 10, 'required_points': 10,
+                      'discount_applicability': applicability})
+        card = self.env['loyalty.card'].create({'program_id': program.id, 'points': 10})
+        line = self.env['pos.order.line'].create({
+            'order_id': self.order.id, 'uuid': str(uuid4()), 'product_id': reward.discount_line_product_id.id,
+            'qty': 1, 'price_unit': -10, 'price_type': 'manual', 'tax_ids': [Command.set(taxes.ids)],
+            'price_subtotal': -10, 'price_subtotal_incl': -10,
+            'is_reward_line': True, 'reward_id': reward.id, 'coupon_id': card.id,
+            'points_cost': 10, 'reward_identifier_code': str(uuid4()),
+        })
+        line.write(line._compute_amount_line_all())
+        return line
+
+    def test_loyalty_reward_must_be_reapplied_after_merchandise_reprices(self):
+        goods = self.order.lines
+        reward = self._loyalty_percentage_line(self.env['account.tax'])
+        self.order.amount_total = 90
+        self.env.flush_all()
+        stale = self.prepare(amount=90)
+        self.assertEqual(stale['status'], 'prepared')
+        self.product.list_price = 120
+        self.env.flush_all()
+
+        self.assertFalse(self.start(stale, amount=90)['dispatched'])
+        with self.assertRaisesRegex(UserError, 'reapply the loyalty discount'), self.env.cr.savepoint():
+            self.prepare(amount=90)
+        self.request.assert_not_called()
+        self.assertEqual(goods.price_unit, 100)
+        self.assertEqual(reward.price_unit, -10)
+
+        # A native POS which has reloaded the catalogue and reapplied the
+        # reward saves this new merchandise price and discount.
+        goods.write({'price_unit': 120, 'price_subtotal': 120, 'price_subtotal_incl': 120})
+        reward.write({'price_unit': -12, 'price_subtotal': -12, 'price_subtotal_incl': -12})
+        self.order.amount_total = 108
+        self.env.flush_all()
+        prepared = self.prepare(amount=108)
+        self.assertEqual(prepared['status'], 'prepared')
+        self.assertEqual(prepared['canonical']['total_minor'], 10800)
+        self.provider(base=10800)
+        self.assertEqual(self.poll(self.start(prepared, amount=108))['state'], 'verified')
+        self.assertEqual(self.order.amount_paid, 108)
+
+    def test_native_item_discounts_keep_fixed_tax(self):
+        tax = self.env['account.tax'].create({'name': 'Fixed packaging levy', 'amount': 5,
+                                             'amount_type': 'fixed', 'type_tax_use': 'sale'})
+        self.product.taxes_id = tax
+        self.order.lines.write({'tax_ids': [Command.set(tax.ids)], 'price_subtotal_incl': 105})
+        line = self._loyalty_percentage_line(tax, applicability='cheapest')
+        self.order.amount_total = 105 + line.price_subtotal_incl
+        self.env.flush_all()
+        prepared = self.prepare(amount=self.order.amount_total)
+        self.assertEqual(prepared['status'], 'prepared')
+        self.assertEqual(prepared['canonical']['total_minor'], 9000)
+        self.assertEqual(line.tax_ids, tax)
+        line.reward_id.write({'discount_applicability': 'specific',
+                              'discount_product_ids': [Command.link(self.product.id)]})
+        self.env.flush_all()
+        prepared = self.prepare(amount=self.order.amount_total)
+        self.assertEqual(prepared['status'], 'prepared')
+        self.assertEqual(prepared['canonical']['total_minor'], 9000)
+
     def test_loyalty_discount_and_gift_card_reduce_revolut_dispatch(self):
         if 'reward_id' not in self.env['pos.order.line']._fields:
             self.skipTest('Requires native pos_loyalty')
@@ -763,3 +833,123 @@ class TestRevolutCartAuthority(TerminalTipFixtures, TestPointOfSaleCommon):
         self.assertEqual(self.poll(self.start(prepared,amount=10))['state'],'verified')
         self.assertEqual(self.order.amount_total,10.03)
         self.assertEqual(self.order.amount_paid,10.03)
+
+    def _orders_with_shared_gift_card(self):
+        if 'reward_id' not in self.env['pos.order.line']._fields:
+            self.skipTest('Requires native pos_loyalty')
+        programs = self.env['loyalty.program']
+        program = programs.browse(programs.create_from_template('gift_card')['res_id'])
+        program.write({'pos_ok': True, 'company_id': self.company.id,
+                       'pos_config_ids': [Command.set(self.order.config_id.ids)]})
+        reward = program.reward_ids.ensure_one()
+        card = self.env['loyalty.card'].create({'program_id': program.id, 'points': 25})
+        gift_line = self.env['pos.order.line'].create({
+            'order_id': self.order.id, 'uuid': str(uuid4()), 'product_id': reward.discount_line_product_id.id,
+            'qty': 1, 'price_unit': -25, 'price_type': 'manual', 'discount': 0,
+            'price_subtotal': -25, 'price_subtotal_incl': -25, 'tax_ids': [Command.clear()],
+            'is_reward_line': True, 'reward_id': reward.id, 'coupon_id': card.id,
+            'points_cost': 25, 'reward_identifier_code': str(uuid4()),
+        })
+        self.order.amount_total = 75
+        other_order = self.env['pos.order'].create({
+            'session_id': self.session.id, 'uuid': str(uuid4()), 'amount_total': 75,
+            'amount_tax': 0, 'amount_paid': 0, 'amount_return': 0,
+            'pricelist_id': self.order.pricelist_id.id,
+            'lines': [Command.create({'uuid': str(uuid4()), 'product_id': self.product.id, 'qty': 1,
+                'price_unit': 100, 'price_subtotal': 100, 'price_subtotal_incl': 100,
+                'tax_ids': [Command.clear()]})],
+        })
+        gift_line.copy({'order_id': other_order.id, 'uuid': str(uuid4()), 'reward_identifier_code': str(uuid4())})
+        self.env.flush_all()
+        return gift_line, other_order
+
+    def test_verified_gift_redemption_holds_balance_until_native_debit(self):
+        gift_line, other_order = self._orders_with_shared_gift_card()
+        first_order = self.order
+        first_uuid = self.line_uuid
+        second_uuid = str(uuid4())
+        first = self.prepare(amount=75)
+        self.order = other_order
+        second = self.prepare(amount=75, uuid=second_uuid)
+        self.assertEqual(second['status'], 'prepared')
+        self.order = first_order
+        self.provider(base=7500)
+        started = self.start(first, amount=75, uuid=first_uuid)
+        self.assertEqual(self.poll(started)['state'], 'verified')
+        self.assertEqual(gift_line.coupon_id.points, 25)
+        self.assertEqual(first_order.state, 'draft')
+
+        self.order = other_order
+        self.provider(base=7500)
+        rejected = self.start(second, amount=75, uuid=second_uuid)
+        self.assertFalse(rejected.get('operation_id'))
+        self.assertIn('reserved by another POS checkout', rejected['message'])
+        self.assert_no_financial_post(2)
+        cash = {'uuid': str(uuid4()), 'payment_method_id': self.cash_payment_method.id, 'amount': 75}
+        with self.assertRaisesRegex(UserError, 'reserved by another POS checkout'), self.env.cr.savepoint():
+            other_order.write({'payment_ids': [Command.create(cash)], 'state': 'paid'})
+
+        # Marking the first order paid consumes its cart authority, but native
+        # loyalty posts the debit in a separate request.
+        first_order.state = 'paid'
+        self.assertEqual(gift_line.coupon_id.points, 25)
+        rejected = self.start(second, amount=75, uuid=second_uuid)
+        self.assertFalse(rejected.get('operation_id'))
+        self.assertIn('reserved by another POS checkout', rejected['message'])
+        self.assert_no_financial_post(2)
+
+        card = gift_line.coupon_id
+        debit = {card.id: {'program_id': card.program_id.id, 'points': -25,
+                           'points_spent': 25, 'points_earned': 0,
+                           'line_codes': [gift_line.reward_identifier_code]}}
+        first_order.confirm_coupon_programs(debit)
+        first_order.confirm_coupon_programs(debit)
+        self.assertEqual(card.points, 0)
+        card.points = 25
+        self.env.flush_all()
+        self.provider(base=7500)
+        self.assertTrue(self.start(second, amount=75, uuid=second_uuid).get('operation_id'))
+        self.assert_no_financial_post(4)
+
+    def test_retry_safe_payment_releases_gift_redemption_hold(self):
+        gift_line, other_order = self._orders_with_shared_gift_card()
+        prepared = self.prepare(amount=75)
+        self.request.side_effect = None
+        self.request.return_value = self.response({'terminals': []})
+        failed = self.start(prepared, amount=75)
+        self.assertTrue(failed['retry_safe'])
+        self.assertEqual(gift_line.coupon_id.points, 25)
+        self.order = other_order
+        self.line_uuid = str(uuid4())
+        second = self.prepare(amount=75)
+        self.provider(base=7500)
+        self.assertTrue(self.start(second, amount=75).get('operation_id'))
+        self.assert_no_financial_post(2)
+
+    def test_native_paid_gift_redemption_holds_balance_without_blocking_legacy_orders(self):
+        _, other_order = self._orders_with_shared_gift_card()
+        first_order = self.order
+        with self.assertRaises(AccessError):
+            first_order.write({'revolut_gift_redemption_tracked': True})
+        with self.assertRaises(AccessError):
+            first_order.copy({'revolut_gift_redemption_tracked': True})
+
+        cash = {'uuid': str(uuid4()), 'payment_method_id': self.cash_payment_method.id, 'amount': 75}
+        first_order.write({'payment_ids': [Command.create(cash)], 'state': 'paid'})
+        self.assertTrue(first_order.revolut_gift_redemption_tracked)
+        self.order = other_order
+        self.line_uuid = str(uuid4())
+        prepared = self.prepare(amount=75)
+        rejected = self.start(prepared, amount=75)
+        self.assertFalse(rejected.get('operation_id'))
+        self.assertIn('reserved by another POS checkout', rejected['message'])
+        self.request.assert_not_called()
+
+        # A paid order imported before gift redemption tracking can lack
+        # native history, and should not reserve a subsequently loaded card.
+        self.env.cr.execute('UPDATE pos_order SET revolut_gift_redemption_tracked = FALSE WHERE id = %s',
+                            [first_order.id])
+        first_order.invalidate_recordset(['revolut_gift_redemption_tracked'])
+        self.provider(base=7500)
+        self.assertTrue(self.start(prepared, amount=75).get('operation_id'))
+        self.assert_no_financial_post(2)

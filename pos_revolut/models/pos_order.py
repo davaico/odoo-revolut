@@ -119,6 +119,9 @@ class _RevolutMutation:
                                      and order.state in {"paid", "done", "invoiced"}
                                      and not order.is_refund):
             order._revolut_check_preset_timing(settling=True)
+        orders.filtered(lambda order: order.id in self.unsettled_order_ids
+                        and order.state in {"paid", "done", "invoiced"}
+                        and not order.is_refund)._revolut_check_gift_redemptions()
         orders._check_revolut_order()
 
     def watch_payments(self, payments):

@@ -9,6 +9,7 @@ from . import revolut_reconciliation
 from . import revolut_refund
 from . import cart_pricing
 from . import cart_authorization
+from . import gift_redemption
 from . import terminal_tip
 
 from . import pos_config

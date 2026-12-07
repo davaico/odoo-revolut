@@ -228,6 +228,7 @@ class RevolutCartAuthorization(models.Model):
         other = sum(item['minor'] for item in self.tenders if not item['revolut'])
         if values['amount_minor'] + consumed + other > self.payable_minor:
             raise UserError(_('The payment exceeds the authorized remaining order balance.'))
+        order._revolut_check_gift_redemptions(dispatch=True)
         return {'authorization_id': self.id, 'cart_version': self.cart_version,
             'tender_revision': self.tender_revision, 'pos_order_id': order.id,
             'financial_snapshot': self.canonical['snapshot']}
@@ -288,7 +289,8 @@ class PosOrder(models.Model):
         selected = selected or self.check_field_access_rights("read", None)
         return list(dict.fromkeys(name for name in selected + [
             'revolut_payable_target','revolut_has_authority_exposure'
-        ] if name not in {'revolut_authorization_id', 'revolut_recovery_revision', 'revolut_recovered_tenders'}))
+        ] if name not in {'revolut_authorization_id', 'revolut_recovery_revision',
+            'revolut_recovered_tenders', 'revolut_gift_redemption_tracked'}))
 
     def _revolut_authority_contents(self, loyalty_rewards=None):
         self.ensure_one()
