@@ -412,6 +412,10 @@ class PosOrderCartPricing(models.Model):
         precision = self.env["decimal.precision"].precision_get("Product Price")
         pricing_time = fields.Datetime.now()
         reward_taxes = self._revolut_discount_reward_taxes(config)
+        has_loyalty_discount = any(
+            line.reward_id.program_id.program_type not in {"gift_card", "ewallet"}
+            for line in self.lines if line.id in reward_taxes
+        )
         extras, attributes = {}, {}
         for line in self.lines:
             product = line.product_id
@@ -427,6 +431,7 @@ class PosOrderCartPricing(models.Model):
                 raise UserError(_("The product quantity exceeds its unit-of-measure precision."))
             attributes[line.id], extras[line.id] = self._revolut_line_attributes(line)
         combo_prices, corrections = self._revolut_combo_prices(extras, pricing_time, precision)
+        reward_basis_changed = bool(corrections)
         for line in self.lines:
             if line.id not in attributes:
                 attributes[line.id], extras[line.id] = self._revolut_line_attributes(line)
@@ -469,6 +474,13 @@ class PosOrderCartPricing(models.Model):
             changed = any(original[name] != canonical[name] for name in original)
             if changed:
                 corrections.append(canonical)
+                if has_loyalty_discount and not is_reward and line.qty:
+                    reward_basis_changed |= bool(
+                        float_compare(original["price_unit"], price, precision_digits=max(precision, 6))
+                        or original["tax_ids"] != canonical["tax_ids"]
+                        or any(self.currency_id.compare_amounts(original[name], amounts[name])
+                               for name in ("price_subtotal", "price_subtotal_incl"))
+                    )
             contents.append({**canonical, "product_id": line.product_id.id, "qty": line.qty,
                              "discount": line.discount, "attribute_value_ids": sorted(attributes[line.id].ids),
                              "custom_attributes": [[value.custom_product_template_attribute_value_id.id, value.custom_value]
@@ -476,6 +488,11 @@ class PosOrderCartPricing(models.Model):
                              "combo_parent_uuid": line.combo_parent_id.uuid or False,
                              "combo_item_id": line.combo_item_id.id or False,
                              "automatic_price": automatic, "provenance": "manual" if manual else "automatic"})
+        if has_loyalty_discount and reward_basis_changed:
+            raise UserError(_(
+                "Merchandise prices or taxes changed. Reload the Point of Sale, "
+                "re-add the affected products, and reapply the loyalty discount before payment."
+            ))
         base_lines = self.lines._prepare_tax_base_line_values()
         tax_model._add_tax_details_in_base_lines(base_lines, self.company_id)
         tax_model._round_base_lines_tax_details(base_lines, self.company_id)

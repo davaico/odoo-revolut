@@ -226,6 +226,7 @@ class RevolutCartAuthorization(models.Model):
         other = sum(item['minor'] for item in self.tenders if not item['revolut'])
         if values['amount_minor'] + consumed + other > self.payable_minor:
             raise UserError(_('The payment exceeds the authorized remaining order balance.'))
+        order._revolut_check_gift_redemptions(dispatch=True)
         return {'authorization_id': self.id, 'cart_version': self.cart_version,
             'tender_revision': self.tender_revision, 'pos_order_id': order.id,
             'financial_snapshot': self.canonical['snapshot']}
@@ -287,6 +288,7 @@ class PosOrder(models.Model):
         server_only = {
             "revolut_authorization_id", "revolut_recovery_revision",
             "revolut_recovered_tenders", "revolut_external_refund_ids",
+            "revolut_gift_redemption_tracked",
         }
         names = selected + ["revolut_payable_target", "revolut_has_authority_exposure"]
         return list(dict.fromkeys(name for name in names if name not in server_only))
