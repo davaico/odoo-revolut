@@ -161,16 +161,26 @@ class PosOrderCartPricing(models.Model):
     def _revolut_gift_card_pricing(self, line, taxes, price):
         """Rebuild Odoo's inclusive gift card taxes from the admitted face value."""
         tax_model = self.env["account.tax"]
+        base_values = {
+            "currency_id": self.currency_id, "rate": self.currency_rate, "partner_id": self.partner_id,
+            "product_id": line.product_id, "price_unit": price, "quantity": 1, "discount": 0,
+        }
         base_line = tax_model._prepare_base_line_for_taxes_computation(
-            {}, currency_id=self.currency_id, rate=self.currency_rate, partner_id=self.partner_id,
-            product_id=line.product_id, tax_ids=self.fiscal_position_id.map_tax(taxes),
-            price_unit=price, quantity=1, discount=0, special_mode="total_included",
+            {}, **base_values, tax_ids=taxes, special_mode="total_included",
         )
         tax_model._add_tax_details_in_base_line(base_line, self.company_id)
         tax_model._round_base_lines_tax_details([base_line], self.company_id)
         tax_model._fix_base_lines_tax_details_on_manual_tax_amounts([base_line], self.company_id)
+        extra_tax_data = tax_model._export_base_line_extra_tax_data(base_line)
+        # Native POS exports inclusive evidence before applying fiscal mapping.
+        # The tax engine applies that evidence only when the mapped taxes match it.
+        base_line = tax_model._prepare_base_line_for_taxes_computation(
+            {}, **base_values, tax_ids=self.fiscal_position_id.map_tax(taxes), extra_tax_data=extra_tax_data,
+        )
+        tax_model._add_tax_details_in_base_line(base_line, self.company_id)
+        tax_model._round_base_lines_tax_details([base_line], self.company_id)
         amounts = tax_model._get_tax_totals_summary([base_line], self.currency_id, self.company_id)
-        return tax_model._export_base_line_extra_tax_data(base_line), {
+        return extra_tax_data, {
             "price_subtotal": amounts["base_amount_currency"],
             "price_subtotal_incl": amounts["total_amount_currency"],
         }

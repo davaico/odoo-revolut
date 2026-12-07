@@ -157,6 +157,46 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
         self.provider(base=7500)
         self.assertEqual(self.start(prepared, amount=75)['state'], 'pending')
 
+    def test_gift_card_fiscal_tax_mapping_preserves_native_payable(self):
+        tax_model = self.env['account.tax']
+        source, mapped = tax_model.create([
+            {'name': 'Voucher VAT', 'amount': 25, 'type_tax_use': 'sale'},
+            {'name': 'Mapped voucher VAT', 'amount': 10, 'type_tax_use': 'sale'},
+        ])
+        mapped.original_tax_ids = source
+        fiscal = self.env['account.fiscal.position'].create({
+            'name': 'Mapped voucher sale', 'company_id': self.company.id,
+            'tax_ids': [Command.link(mapped.id)],
+        })
+        self.order.config_id.write({
+            'tax_regime_selection': True, 'fiscal_position_ids': [Command.link(fiscal.id)],
+        })
+        self.order.fiscal_position_id = fiscal
+        gift = self._reward_line('gift_card', -25, -25, -27.50, source, 25)
+        # Native POS exports inclusive evidence from the original voucher taxes.
+        base = tax_model._prepare_base_line_for_taxes_computation(
+            {}, currency_id=self.order.currency_id, rate=self.order.currency_rate,
+            product_id=gift.product_id, tax_ids=source, price_unit=-25, quantity=1,
+            discount=0, special_mode='total_included',
+        )
+        tax_model._add_tax_details_in_base_line(base, self.company)
+        tax_model._round_base_lines_tax_details([base], self.company)
+        tax_model._fix_base_lines_tax_details_on_manual_tax_amounts([base], self.company)
+        gift.extra_tax_data = tax_model._export_base_line_extra_tax_data(base)
+        self.order._compute_prices()
+        self.assertEqual(self.order.amount_total, 72.50)
+
+        self.env.flush_all()
+        prepared = self.prepare(amount=72.50)
+        self.assertEqual(prepared['canonical']['total_minor'], 7250)
+        self.assertEqual(prepared['status'], 'prepared')
+        self.assertEqual(gift.price_subtotal_incl, -27.50)
+        self.assertEqual(set(gift.extra_tax_data['manual_tax_amounts']), {str(source.id)})
+        self.provider(base=7250)
+        self.assertEqual(self.start(prepared, amount=72.50)['state'], 'pending')
+        posts = [call for call in self.request.call_args_list if call.args[0] == 'POST']
+        self.assertEqual([call.kwargs['json']['amount'] for call in posts], [7250, 7250])
+
     def test_loyalty_percentage_keeps_native_precision_until_taxes_are_rounded(self):
         tax = self.env['account.tax'].create({'name': 'Merchandise VAT', 'amount': 12, 'type_tax_use': 'sale'})
         self.product.write({'list_price': 1, 'taxes_id': [Command.set(tax.ids)]})
