@@ -1,6 +1,8 @@
 """Canonical native POS prices; called only inside cart preparation's lock."""
 
+from collections import defaultdict
 from decimal import Decimal
+from math import isfinite
 from uuid import uuid4
 
 from odoo import _, Command, fields, models
@@ -74,17 +76,31 @@ class PosOrderCartPricing(models.Model):
 
     def _revolut_line_attributes(self, line):
         product = line.product_id
+        template = product.product_tmpl_id
         selected = line.attribute_value_ids
         if len(selected) > 100 or len(line.custom_attribute_value_ids) > 100:
             raise UserError(_("Reduce the selected attributes before preparing payment."))
-        if any(value.product_tmpl_id != product.product_tmpl_id or not value.ptav_active for value in selected):
+        if any(value.product_tmpl_id != template or not value.ptav_active for value in selected):
             raise UserError(_("The selected product attributes are invalid."))
         variants = product.product_template_attribute_value_ids
         if any(value.attribute_id.create_variant != "no_variant" and value not in variants for value in selected):
             raise UserError(_("The selected attributes do not belong to the product variant."))
         combination = variants | selected
-        if not product.product_tmpl_id._is_combination_possible(combination):
+        # Native configurator validation requires every single-choice attribute.
+        # POS can sell a variant without optional attributes from its template.
+        variant_combination = combination._without_no_variant_attributes()
+        if not template._is_combination_possible(variant_combination, ignore_no_variant=True):
             raise UserError(_("Select a valid product attribute combination before payment."))
+        optional_values = combination - variant_combination
+        if optional_values:
+            active_values = template.valid_product_template_attribute_line_ids.product_template_value_ids._only_active()
+            single_choice = optional_values.filtered(lambda value: value.attribute_id.display_type != "multi")
+            exclusions = template._get_own_attribute_exclusions()
+            combination_ids = set(combination.ids)
+            if (not optional_values <= active_values
+                    or len(single_choice) != len(single_choice.attribute_line_id)
+                    or any(combination_ids.intersection(exclusions.get(value_id, ())) for value_id in combination_ids)):
+                raise UserError(_("Select a valid product attribute combination before payment."))
         if any(custom.custom_product_template_attribute_value_id not in combination
                or not custom.custom_product_template_attribute_value_id.is_custom
                for custom in line.custom_attribute_value_ids):
@@ -92,6 +108,72 @@ class PosOrderCartPricing(models.Model):
         extra = sum(value.price_extra for value in selected
                     if value.attribute_id.create_variant != "always")
         return combination, extra
+
+    def _revolut_discount_reward_taxes(self, config):
+        """Keep the taxes native POS assigns to generated discount products."""
+        if "reward_id" not in self.env["pos.order.line"]._fields:
+            return {}
+        rewards = self.lines.filtered(lambda line: line.is_reward_line and line.reward_id.reward_type == "discount")
+        if not rewards:
+            return {}
+        programs = config._get_program_ids()
+        # Native discount lines are split by the underlying merchandise taxes.
+        discount_tax_sets = {
+            frozenset(line.product_id.taxes_id.filtered(
+                lambda tax: tax.company_id == self.company_id and tax.amount_type != "fixed",
+            ).ids) for line in self.lines - rewards
+        }
+        reward_taxes = {}
+        points_spent = defaultdict(float)
+        for line in rewards:
+            reward = line.reward_id
+            program = reward.program_id
+            if (not reward.active or program not in programs
+                    or program.company_id and program.company_id != self.company_id
+                    or program.pricelist_ids and self.pricelist_id not in program.pricelist_ids
+                    or reward.discount_line_product_id != line.product_id
+                    or line.price_type != "manual" or line.price_unit >= 0 or line.qty != 1 or line.discount
+                    or line.combo_parent_id or line.combo_line_ids or line.attribute_value_ids
+                    or line.custom_attribute_value_ids):
+                raise UserError(_("Reapply the POS loyalty discount before preparing Revolut payment."))
+            taxes = line.tax_ids
+            if program.program_type in {"gift_card", "ewallet"}:
+                product_taxes = line.product_id.taxes_id.filtered(lambda tax: tax.company_id == self.company_id)
+                if taxes != product_taxes:
+                    raise UserError(_("The POS gift card or wallet taxes changed. Reapply the redemption."))
+                coupon = line.coupon_id
+                if (not coupon.active or coupon.program_id != program
+                        or coupon.partner_id and coupon.partner_id != self.partner_id
+                        or coupon.expiration_date and coupon.expiration_date < fields.Date.context_today(self)
+                        or not isfinite(line.points_cost) or line.points_cost <= 0):
+                    raise UserError(_("Reapply a valid POS gift card or wallet before preparing Revolut payment."))
+                points_spent[coupon.id] += line.points_cost
+                # Odoo 19 stores the tender's gross face value in price_unit.
+                gross = -line.price_unit
+                if (self.currency_id.compare_amounts(points_spent[coupon.id], coupon.points) > 0
+                        or self.currency_id.compare_amounts(gross, line.points_cost * reward.discount) > 0):
+                    raise UserError(_("The POS gift card or wallet amount exceeds the available redemption."))
+            elif frozenset(taxes.ids) not in discount_tax_sets:
+                raise UserError(_("The POS loyalty discount taxes no longer match the cart. Reapply the discount."))
+            reward_taxes[line.id] = taxes
+        return reward_taxes
+
+    def _revolut_gift_card_pricing(self, line, taxes, price):
+        """Rebuild Odoo's inclusive gift card taxes from the admitted face value."""
+        tax_model = self.env["account.tax"]
+        base_line = tax_model._prepare_base_line_for_taxes_computation(
+            {}, currency_id=self.currency_id, rate=self.currency_rate, partner_id=self.partner_id,
+            product_id=line.product_id, tax_ids=self.fiscal_position_id.map_tax(taxes),
+            price_unit=price, quantity=1, discount=0, special_mode="total_included",
+        )
+        tax_model._add_tax_details_in_base_line(base_line, self.company_id)
+        tax_model._round_base_lines_tax_details([base_line], self.company_id)
+        tax_model._fix_base_lines_tax_details_on_manual_tax_amounts([base_line], self.company_id)
+        amounts = tax_model._get_tax_totals_summary([base_line], self.currency_id, self.company_id)
+        return tax_model._export_base_line_extra_tax_data(base_line), {
+            "price_subtotal": amounts["base_amount_currency"],
+            "price_subtotal_incl": amounts["total_amount_currency"],
+        }
 
     def _revolut_automatic_price(self, line, extra, pricing_time, quantity=None):
         product = line.product_id.with_company(self.company_id).with_context(
@@ -319,12 +401,13 @@ class PosOrderCartPricing(models.Model):
         normalize_snapshot(self._revolut_order_values(), native_order=True)
         precision = self.env["decimal.precision"].precision_get("Product Price")
         pricing_time = fields.Datetime.now()
+        reward_taxes = self._revolut_discount_reward_taxes(config)
         extras, attributes = {}, {}
         for line in self.lines:
             product = line.product_id
             if product == config.tip_product_id:
                 raise UserError(_("Remove the Odoo-entered tip before using terminal-selected tips."))
-            if (not product.active or not product.sale_ok or not product.available_in_pos
+            if (not product.active or (not product.sale_ok or not product.available_in_pos) and line.id not in reward_taxes
                     or product.company_id and product.company_id != self.company_id
                     or line.refunded_orderline_id):
                 raise UserError(_("Use eligible sale products; linked returns require refund allocation."))
@@ -344,19 +427,32 @@ class PosOrderCartPricing(models.Model):
                         "tax_ids": sorted(line.tax_ids.ids), "price_subtotal": line.price_subtotal,
                         "price_subtotal_incl": line.price_subtotal_incl}
             taxes = line.product_id.taxes_id.filtered(lambda tax: tax.company_id == self.company_id)
-            mapped = self.fiscal_position_id.map_tax(taxes)
-            automatic = combo_prices.get(line.id)
-            if automatic is None:
-                automatic = self._revolut_automatic_price(line, extras[line.id], pricing_time)
-            automatic = tax_model._fix_tax_included_price_company(automatic, taxes, mapped, self.company_id)
+            is_reward = line.id in reward_taxes
+            if is_reward:
+                # The native reward is a manual adjustment. Restricted registers
+                # still need the same approval as any other deviation from zero.
+                automatic = 0
+                taxes = reward_taxes[line.id]
+            else:
+                mapped = self.fiscal_position_id.map_tax(taxes)
+                automatic = combo_prices.get(line.id)
+                if automatic is None:
+                    automatic = self._revolut_automatic_price(line, extras[line.id], pricing_time)
+                automatic = tax_model._fix_tax_included_price_company(automatic, taxes, mapped, self.company_id)
             automatic = float_round(automatic, precision_digits=precision)
-            deviation = bool(float_compare(line.price_unit, automatic, precision_digits=precision))
+            deviation = is_reward or bool(float_compare(line.price_unit, automatic, precision_digits=precision))
             manual = deviation and (config.restrict_price_control or line.price_type == "manual")
             approval_required |= bool(config.restrict_price_control and deviation)
-            price = float_round(line.price_unit if manual else automatic, precision_digits=precision)
+            # Native Odoo 19 taxes the raw percentage reward before rounding.
+            price = line.price_unit if manual else automatic
+            if not is_reward:
+                price = float_round(price, precision_digits=precision)
+            extra_tax_data, gift_amounts = False, None
+            if is_reward and taxes and line.reward_id.program_id.program_type in {"gift_card", "ewallet"}:
+                extra_tax_data, gift_amounts = self._revolut_gift_card_pricing(line, taxes, price)
             line.write({"price_unit": price, "price_extra": extras[line.id],
-                        "tax_ids": [Command.set(taxes.ids)], "extra_tax_data": False})
-            amounts = line._compute_amount_line_all()
+                        "tax_ids": [Command.set(taxes.ids)], "extra_tax_data": extra_tax_data})
+            amounts = gift_amounts or line._compute_amount_line_all()
             line.write(amounts)
             canonical = {"uuid": line.uuid, "price_unit": price, "price_extra": extras[line.id],
                          "tax_ids": sorted(taxes.ids), **amounts}
@@ -418,6 +514,9 @@ class PosOrderCartPricing(models.Model):
                  "company_tax_rounding": self.company_id.tax_calculation_rounding_method,
                  "cash_rounding": config.cash_rounding, "only_round_cash_method": config.only_round_cash_method,
                  "rounding_method": _stamp(config.rounding_method), "currency_rate": self.currency_rate}
+        if reward_taxes:
+            rewards = self.env["pos.order.line"].browse(reward_taxes).reward_id
+            basis.update({"loyalty_rewards": _stamp(rewards), "loyalty_programs": _stamp(rewards.program_id)})
         return {"snapshot": normalize_snapshot(self._revolut_order_values(), native_order=True),
                 "total_minor": self.env["pos.revolut.payment.operation"].normalize_amount(self.currency_id, total)[1],
                 "basis": basis, "approval_required": approval_required, "corrections": corrections,

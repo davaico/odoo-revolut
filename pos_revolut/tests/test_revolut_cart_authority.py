@@ -84,6 +84,94 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
             [{'uuid': uuid or self.line_uuid, 'payment_method_id': self.method.id, 'amount': amount}],
         )
 
+    def _reward_line(self, program_type, price, price_subtotal, price_subtotal_incl, taxes, cost):
+        if 'reward_id' not in self.env['pos.order.line']._fields:
+            self.skipTest('Requires native pos_loyalty')
+        programs = self.env['loyalty.program']
+        program = programs.browse(programs.create_from_template(program_type)['res_id'])
+        program.write({'pos_ok': True, 'company_id': self.company.id,
+                       'pos_config_ids': [Command.set(self.pos_config_usd.ids)]})
+        reward = program.reward_ids.ensure_one()
+        if program_type == 'loyalty':
+            reward.write({'discount_mode': 'percent', 'discount': 10, 'required_points': 10})
+        else:
+            reward.discount_line_product_id.taxes_id = taxes
+        card = self.env['loyalty.card'].create({'program_id': program.id, 'points': cost})
+        return self.env['pos.order.line'].create({
+            'order_id': self.order.id, 'uuid': str(uuid4()), 'product_id': reward.discount_line_product_id.id,
+            'qty': 1, 'price_unit': price, 'price_type': 'manual',
+            'price_subtotal': price_subtotal, 'price_subtotal_incl': price_subtotal_incl,
+            'tax_ids': [Command.set(taxes.ids)], 'is_reward_line': True,
+            'reward_id': reward.id, 'coupon_id': card.id, 'points_cost': cost,
+            'reward_identifier_code': str(uuid4()),
+        })
+
+    def test_loyalty_discount_and_gift_card_reduce_revolut_dispatch(self):
+        attribute = self.env['product.attribute'].create({'name': 'Website theme', 'create_variant': 'no_variant'})
+        value = self.env['product.attribute.value'].create({'name': 'Theme A', 'attribute_id': attribute.id})
+        self.product.product_tmpl_id.write({'attribute_line_ids': [Command.create({
+            'attribute_id': attribute.id, 'value_ids': [Command.link(value.id)],
+        })]})
+        tax = self.env['account.tax'].create({'name': 'Merchandise VAT', 'amount': 10, 'type_tax_use': 'sale'})
+        self.product.taxes_id = tax
+        self.order.lines.write({'tax_ids': [Command.set(tax.ids)], 'price_subtotal_incl': 110})
+        # Native POS applies the discount with the merchandise tax and redeems
+        # the card at face value using its tax-free reward product.
+        self._reward_line('loyalty', -10, -10, -11, tax, 10)
+        gift_line = self._reward_line('gift_card', -25, -25, -25, self.env['account.tax'], 25)
+        self.order.amount_total = 74
+        gift_line.coupon_id.points = 24
+        self.env.flush_all()
+        with self.assertRaisesRegex(UserError, 'amount exceeds the available redemption'):
+            self.prepare(amount=74)
+        self.request.assert_not_called()
+        gift_line.coupon_id.points = 25
+        self.env.flush_all()
+
+        prepared = self.prepare(amount=74)
+        self.assertEqual(prepared['status'], 'prepared')
+        self.assertEqual(prepared['canonical']['total_minor'], 7400)
+        self.provider(base=7400)
+        started = self.start(prepared, amount=74)
+        self.assertEqual(started['state'], 'pending')
+        posts = [call for call in self.request.call_args_list if call.args[0] == 'POST']
+        self.assertEqual([call.kwargs['json']['amount'] for call in posts], [7400, 7400])
+        self.assertEqual(posts[0].kwargs['json']['currency'], self.order.currency_id.name)
+        other_card = self.env['loyalty.card'].create({'program_id': gift_line.reward_id.program_id.id, 'points': 25})
+        with self.assertRaisesRegex(UserError, 'base cart and proven tips are frozen'):
+            gift_line.coupon_id = other_card
+        self.assertEqual(self.poll(started)['state'], 'verified')
+        self.assertEqual(self.order.amount_paid, 74)
+
+    def test_gift_card_native_tax_override_is_derived_from_face_value(self):
+        tax = self.env['account.tax'].create({'name': 'Voucher VAT', 'amount': 25, 'type_tax_use': 'sale'})
+        gift_line = self._reward_line('gift_card', -25, -20, -25, tax, 25)
+        self.order.amount_total = 75
+        self.env.flush_all()
+        prepared = self.prepare(amount=75)
+        self.assertEqual(prepared['status'], 'prepared')
+        self.assertEqual(prepared['canonical']['total_minor'], 7500)
+        self.assertEqual(gift_line.extra_tax_data['manual_tax_amounts'][str(tax.id)]['tax_amount_currency'], -5)
+        self.assertEqual(gift_line.price_subtotal, -20)
+        self.assertEqual(gift_line.price_subtotal_incl, -25)
+        self.provider(base=7500)
+        self.assertEqual(self.start(prepared, amount=75)['state'], 'pending')
+
+    def test_loyalty_percentage_keeps_native_precision_until_taxes_are_rounded(self):
+        tax = self.env['account.tax'].create({'name': 'Merchandise VAT', 'amount': 12, 'type_tax_use': 'sale'})
+        self.product.write({'list_price': 1, 'taxes_id': [Command.set(tax.ids)]})
+        self.order.lines.write({'price_unit': 1, 'price_subtotal': 1, 'price_subtotal_incl': 1.12,
+                                'tax_ids': [Command.set(tax.ids)]})
+        reward_line = self._reward_line('loyalty', -0.0449, -0.04, -0.05, tax, 10)
+        reward_line.reward_id.discount = 4.49
+        self.order.amount_total = 1.07
+        self.env.flush_all()
+
+        prepared = self.prepare(amount=1.07)
+        self.assertEqual(prepared['canonical']['total_minor'], 107)
+        self.assertAlmostEqual(reward_line.price_unit, -0.0449)
+        self.assertEqual(reward_line.price_subtotal_incl, -0.05)
+
     def test_saved_preparation_failure_can_recover_original_tender_without_dispatch(self):
         payment = self.env['pos.payment'].create({'pos_order_id': self.order.id,
             'uuid': self.line_uuid, 'payment_method_id': self.method.id,

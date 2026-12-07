@@ -210,13 +210,31 @@ class TestRevolutCartPricing(CommonPosTest):
         self.assertEqual(result["canonical"]["total_minor"], 1200)
         self.assertEqual(result["canonical"]["snapshot"]["lines"][0]["price_unit"], "10")
 
-    def test_no_variant_extra_derived_and_foreign_attributes_rejected(self):
-        attribute = self.env["product.attribute"].create({"name": "Canonical extra", "create_variant": "no_variant"})
-        value = self.env["product.attribute.value"].create({"name": "Selected", "attribute_id": attribute.id})
-        self.product.product_tmpl_id.write({
-            "attribute_line_ids": [Command.create({"attribute_id": attribute.id, "value_ids": [Command.set(value.ids)]})],
+    def _add_no_variant_values(self, name, *value_names, display_type="radio"):
+        attribute = self.env["product.attribute"].create({
+            "name": name, "create_variant": "no_variant", "display_type": display_type,
         })
-        selected = self.product.product_tmpl_id.attribute_line_ids.product_template_value_ids
+        values = self.env["product.attribute.value"].create([
+            {"name": value_name, "attribute_id": attribute.id} for value_name in value_names
+        ])
+        return self.env["product.template.attribute.line"].create({
+            "product_tmpl_id": self.product.product_tmpl_id.id,
+            "attribute_id": attribute.id, "value_ids": [Command.set(values.ids)],
+        }).product_template_value_ids
+
+    def test_unselected_no_variant_attributes_do_not_require_values_or_add_price(self):
+        themes = self._add_no_variant_values("Brand Themes", "Classic", "Modern")
+        themes.price_extra = 4
+        order = self._order()
+        result = self._prepare(order)
+        self.assertEqual(result["status"], "prepared")
+        self.assertEqual(result["canonical"]["total_minor"], 1000)
+        self.assertEqual(result["canonical"]["contents"][0]["attribute_value_ids"], [])
+        self.assertEqual(order.lines.price_extra, 0)
+
+    def test_no_variant_extra_derived_and_foreign_attributes_rejected(self):
+        self._add_no_variant_values("Brand Themes", "Classic")
+        selected = self._add_no_variant_values("Canonical extra", "Selected")
         selected.price_extra = 2
         result = self._prepare(self._order(attribute_value_ids=[Command.set(selected.ids)], price_extra=99), amount=12)
         self.assertEqual(result["canonical"]["total_minor"], 1200)
@@ -224,6 +242,25 @@ class TestRevolutCartPricing(CommonPosTest):
         other = self.env["product.product"].create({"name": "Other template", "available_in_pos": True})
         with self.assertRaises(UserError), self.env.cr.savepoint():
             self._prepare(self._order(product_id=other.id, attribute_value_ids=[Command.set(selected.ids)]))
+
+    def test_selected_no_variant_values_preserve_cardinality_and_exclusions(self):
+        self._add_no_variant_values("Brand Themes", "Classic")
+        flavours = self._add_no_variant_values("Flavour", "Chocolate", "Vanilla")
+        toppings = self._add_no_variant_values("Toppings", "Sprinkles", "Cherries", display_type="multi")
+        toppings.price_extra = 1
+        result = self._prepare(self._order(attribute_value_ids=[Command.set(toppings.ids)]), amount=12)
+        self.assertEqual(result["canonical"]["total_minor"], 1200)
+
+        self.env["product.template.attribute.exclusion"].create({
+            "product_tmpl_id": self.product.product_tmpl_id.id,
+            "product_template_attribute_value_id": flavours[0].id,
+            "value_ids": [Command.set(toppings[:1].ids)],
+        })
+        for invalid in (flavours, flavours[:1] | toppings[:1]):
+            with self.subTest(values=invalid.ids), self.assertRaisesRegex(
+                UserError, "Select a valid product attribute combination before payment",
+            ), self.env.cr.savepoint():
+                self._prepare(self._order(attribute_value_ids=[Command.set(invalid.ids)]))
 
     def test_native_combo_proration_and_extra_selection(self):
         first = self.env["product.product"].create({"name": "Combo first", "list_price": 4,
