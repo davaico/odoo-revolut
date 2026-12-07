@@ -308,6 +308,22 @@ class TestRevolutCartPricing(TestPointOfSaleCommon):
         self.assertEqual(result["canonical"]["total_minor"], 1200)
         self.assertEqual(result["canonical"]["snapshot"]["lines"][0]["price_unit"], "10")
 
+    def test_unselected_no_variant_attribute_does_not_block_preparation(self):
+        attribute = self.env["product.attribute"].create({"name": "Website theme", "create_variant": "no_variant"})
+        values = self.env["product.attribute.value"].create([
+            {"name": "Theme A", "attribute_id": attribute.id, "default_extra_price": 2},
+            {"name": "Theme B", "attribute_id": attribute.id, "default_extra_price": 3},
+        ])
+        self.product.product_tmpl_id.with_context(create_product_product=True).write({
+            "attribute_line_ids": [Command.create({"attribute_id": attribute.id, "value_ids": [Command.set(values.ids)]})],
+        })
+        order = self._order()
+        result = self._prepare(order)
+        self.assertEqual(result["status"], "prepared")
+        self.assertEqual(result["canonical"]["total_minor"], 1000)
+        self.assertFalse(result["canonical"]["contents"][0]["attribute_value_ids"])
+        self.assertEqual(result["canonical"]["contents"][0]["price_extra"], 0)
+
     def test_no_variant_extra_derived_and_foreign_attributes_rejected(self):
         attribute = self.env["product.attribute"].create({"name": "Canonical extra", "create_variant": "no_variant"})
         value = self.env["product.attribute.value"].create({"name": "Selected", "attribute_id": attribute.id})
@@ -316,9 +332,33 @@ class TestRevolutCartPricing(TestPointOfSaleCommon):
         })
         selected = self.product.product_tmpl_id.attribute_line_ids.product_template_value_ids
         selected.price_extra = 2
+        optional = self.env["product.attribute"].create({"name": "Website theme", "create_variant": "no_variant"})
+        themes = self.env["product.attribute.value"].create([
+            {"name": "Theme A", "attribute_id": optional.id}, {"name": "Theme B", "attribute_id": optional.id},
+        ])
+        self.product.product_tmpl_id.with_context(create_product_product=True).write({
+            "attribute_line_ids": [Command.create({"attribute_id": optional.id, "value_ids": [Command.set(themes.ids)]})],
+        })
+        optional_values = self.product.product_tmpl_id.attribute_line_ids.filtered(
+            lambda line: line.attribute_id == optional,
+        ).product_template_value_ids
+        self.env["product.template.attribute.exclusion"].create({
+            "product_template_attribute_value_id": selected.id,
+            "product_tmpl_id": self.product.product_tmpl_id.id,
+            "value_ids": [Command.set(optional_values[:1].ids)],
+        })
+        self.assertEqual(len(optional_values), 2)
+        self.assertEqual(
+            self.product.product_tmpl_id._get_own_attribute_exclusions()[selected.id],
+            optional_values[:1].ids,
+        )
         result = self._prepare(self._order(attribute_value_ids=[Command.set(selected.ids)], price_extra=99), amount=12)
         self.assertEqual(result["canonical"]["total_minor"], 1200)
         self.assertEqual(result["canonical"]["contents"][0]["price_extra"], 2)
+        with self.assertRaisesRegex(UserError, "Select a valid product attribute combination"), self.env.cr.savepoint():
+            self._prepare(self._order(attribute_value_ids=[Command.set((selected | optional_values[:1]).ids)]))
+        with self.assertRaisesRegex(UserError, "Select a valid product attribute combination"), self.env.cr.savepoint():
+            self._prepare(self._order(attribute_value_ids=[Command.set(optional_values.ids)]))
         other = self.env["product.product"].create({"name": "Other template", "available_in_pos": True})
         with self.assertRaises(UserError), self.env.cr.savepoint():
             self._prepare(self._order(product_id=other.id, attribute_value_ids=[Command.set(selected.ids)]))
