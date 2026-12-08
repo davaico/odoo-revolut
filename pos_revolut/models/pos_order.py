@@ -46,6 +46,7 @@ class _RevolutMutation:
     def __init__(self, env):
         self.env = env
         self.order_ids = set()
+        self.unsettled_order_ids = set()
         self.payment_proofs = {}
         self.raw_reference_proofs = {}
         self.created_payment_ids = set()
@@ -65,6 +66,8 @@ class _RevolutMutation:
             if order.id in self.order_ids:
                 continue
             self.order_ids.add(order.id)
+            if order.state not in {"paid", "done"}:
+                self.unsettled_order_ids.add(order.id)
             if order._revolut_return_source():
                 self.return_sources.add(order.id)
             if order._revolut_has_exposure():
@@ -110,6 +113,9 @@ class _RevolutMutation:
                 raise UserError(_("Exposed Revolut order contents cannot be changed."))
         orders = self.env["pos.order"].browse(sorted(self.order_ids)).exists()
         orders._check_revolut_authority_mutation()
+        orders.filtered(lambda order: order.id in self.unsettled_order_ids
+                        and order.state in {"paid", "done"}
+                        and not order.is_refund)._revolut_check_gift_redemptions()
         orders._check_revolut_order()
 
     def watch_payments(self, payments):
@@ -390,6 +396,7 @@ class PosOrder(models.Model):
         with _revolut_mutation(self.env) as mutation:
             vals_list = ReturnAllocation(self.env).acquire_native_creation(vals_list)
             orders = super().create(vals_list)
+            mutation.unsettled_order_ids.update(orders.ids)
             mutation.watch(orders)
             return orders
 
@@ -730,6 +737,7 @@ class PosOrderLine(models.Model):
         "extra_tax_data", "combo_parent_id", "combo_item_id",
         "price_extra", "price_type", "attribute_value_ids", "custom_attribute_value_ids",
     }
+    _REVOLUT_REWARD_MUTATION_FIELDS = {"reward_id", "is_reward_line", "reward_identifier_code", "points_cost", "coupon_id"}
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -746,7 +754,7 @@ class PosOrderLine(models.Model):
             return lines
 
     def write(self, values):
-        if not self._REVOLUT_MUTATION_FIELDS.intersection(values):
+        if not (self._REVOLUT_MUTATION_FIELDS | self._REVOLUT_REWARD_MUTATION_FIELDS).intersection(values):
             return super().write(values)
         self.check_access("write")
         with _revolut_mutation(self.env) as mutation:

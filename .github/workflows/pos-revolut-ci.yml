@@ -43,6 +43,10 @@ jobs:
           esac
 
           tests=(
+            /pos_revolut:TestRevolutCartPricing.test_unselected_no_variant_attributes_do_not_require_values_or_add_price
+            /pos_revolut:TestRevolutCartAuthority.test_loyalty_discount_and_gift_card_reduce_revolut_dispatch
+            /pos_revolut:TestRevolutCartAuthority.test_loyalty_reward_must_be_reapplied_after_merchandise_reprices
+            /pos_revolut:TestRevolutCartAuthority.test_verified_gift_redemption_holds_balance_until_native_debit
             /pos_revolut:TestRevolutPayment.test_success_is_idempotent_and_uses_currency_exponent
             /pos_revolut:TestRevolutPayment.test_completed_intent_with_failed_payment_is_not_success
             /pos_revolut:TestRevolutPayment.test_declined_payment_is_not_success
@@ -61,10 +65,15 @@ jobs:
             /pos_revolut:TestRevolutRefund.test_repeated_partial_refunds_can_use_full_remaining_balance
             /pos_revolut:TestRevolutPaymentMethod.test_pos_data_exports_no_revolut_credentials
           )
-          modules=pos_revolut
+          modules=pos_revolut,pos_loyalty
           if [[ "$version" == 19 ]]; then
             modules+=,pos_sale
-            tests+=(/pos_revolut:TestCashierRegisterLoad.test_cashier_loads_open_orders)
+            tests+=(
+              /pos_revolut:TestCashierRegisterLoad.test_cashier_loads_open_orders
+              /pos_revolut:TestRevolutCartAuthority.test_gift_card_native_tax_override_is_derived_from_face_value
+              /pos_revolut:TestRevolutCartAuthority.test_gift_card_fiscal_tax_mapping_preserves_native_payable
+              /pos_revolut:TestRevolutCartAuthority.test_loyalty_percentage_keeps_native_precision_until_taxes_are_rounded
+            )
           fi
           test_tags=$(IFS=,; echo "${tests[*]}")
           log="$RUNNER_TEMP/odoo-smoke.log"

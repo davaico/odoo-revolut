@@ -235,7 +235,24 @@ export class PaymentRevolut extends PaymentInterface {
         )) {
             throw new Error(_t("Could not load canonical checkout data. Reconnect and check status."));
         }
+        // Native POS creates first-purchase coupons locally and omits their
+        // negative IDs when saving a draft. Preserve them across this refresh.
+        const provisionalCoupons = new Map(
+            order.lines.filter((line) => line.is_reward_line && line.coupon_id?.id < 0)
+                .map((line) => [line.uuid, {
+                    coupon: line.coupon_id,
+                    rewardId: line.reward_id?.id,
+                    code: line.reward_identifier_code,
+                }])
+        );
         this.pos.models.loadConnectedData(missing);
+        for (const line of order.lines) {
+            const previous = provisionalCoupons.get(line.uuid);
+            if (previous && line.is_reward_line && !line.coupon_id &&
+                line.reward_id?.id === previous.rewardId && line.reward_identifier_code === previous.code) {
+                line.coupon_id = previous.coupon;
+            }
+        }
         order.uiState.revolutAuthority = state.authority;
         order.uiState.revolutRecoveryRevision = state.recovery_revision || 0;
         return state;

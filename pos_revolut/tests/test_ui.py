@@ -145,6 +145,24 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self.main_pos_config.current_session_id.set_opening_control(0, "")
         return revolut_method
 
+    def test_canonical_refresh_preserves_provisional_loyalty_coupon(self):
+        if 'reward_id' not in self.env['pos.order.line']._fields:
+            self.skipTest('Requires native pos_loyalty')
+        self._configure_revolut_checkout()
+        program_model = self.env['loyalty.program']
+        program = program_model.browse(program_model.create_from_template('loyalty')['res_id'])
+        program.write({
+            'name': 'First purchase loyalty', 'pos_ok': True, 'applies_on': 'both',
+            'company_id': self.main_pos_config.company_id.id,
+            'pos_config_ids': [Command.set(self.main_pos_config.ids)],
+        })
+        program.reward_ids.ensure_one().write({
+            'required_points': 10, 'discount': 10, 'discount_mode': 'percent',
+        })
+        with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request") as provider:
+            self.start_pos_tour("pos_revolut_refresh_preserves_provisional_coupon")
+            provider.assert_not_called()
+
     def test_stale_draft_sync_preserves_payment_recovery(self):
         self._configure_revolut_checkout()
         with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request") as provider:
