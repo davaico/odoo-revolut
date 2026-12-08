@@ -59,8 +59,13 @@ jobs:
             /pos_revolut:TestRefundSessionClose.test_cron_flags_cancelled_posted_return_after_session_close
             /pos_revolut:TestRevolutRefund.test_repeated_partial_refunds_can_use_full_remaining_balance
             /pos_revolut:TestRevolutPaymentMethod.test_pos_data_exports_no_revolut_credentials
+            /pos_revolut:TestRevolutCartPricing.test_unselected_no_variant_attribute_does_not_block_preparation
+            /pos_revolut:TestRevolutCartAuthority.test_loyalty_discount_and_gift_card_reduce_revolut_dispatch
+            /pos_revolut:TestRevolutCartAuthority.test_loyalty_reward_must_be_reapplied_after_merchandise_reprices
+            /pos_revolut:TestRevolutCartAuthority.test_native_item_discounts_keep_fixed_tax
+            /pos_revolut:TestRevolutCartAuthority.test_verified_gift_redemption_holds_balance_until_native_debit
           )
-          modules=pos_revolut
+          modules=pos_revolut,pos_loyalty
           if [[ "$version" == 18 ]]; then
             modules+=,pos_sale
             tests+=(

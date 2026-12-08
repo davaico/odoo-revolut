@@ -228,6 +228,7 @@ class RevolutCartAuthorization(models.Model):
         other = sum(item['minor'] for item in self.tenders if not item['revolut'])
         if values['amount_minor'] + consumed + other > self.payable_minor:
             raise UserError(_('The payment exceeds the authorized remaining order balance.'))
+        order._revolut_check_gift_redemptions(dispatch=True)
         return {'authorization_id': self.id, 'cart_version': self.cart_version,
             'tender_revision': self.tender_revision, 'pos_order_id': order.id,
             'financial_snapshot': self.canonical['snapshot']}
@@ -288,11 +289,16 @@ class PosOrder(models.Model):
         selected = selected or self.check_field_access_rights("read", None)
         return list(dict.fromkeys(name for name in selected + [
             'revolut_payable_target','revolut_has_authority_exposure'
-        ] if name not in {'revolut_authorization_id', 'revolut_recovery_revision', 'revolut_recovered_tenders'}))
+        ] if name not in {'revolut_authorization_id', 'revolut_recovery_revision',
+            'revolut_recovered_tenders', 'revolut_gift_redemption_tracked'}))
 
-    def _revolut_authority_contents(self):
+    def _revolut_authority_contents(self, loyalty_rewards=None):
         self.ensure_one()
         check_line_count_size(len(self.lines))
+        if loyalty_rewards is None:
+            canonical = self.revolut_authorization_id.sudo().canonical or {}
+            loyalty_rewards = canonical.get('basis', {}).get('loyalty_rewards', [])
+        reward_ids = {reward_id for reward_id, _ in loyalty_rewards}
         result = self._revolut_order_values()
         result.update({'id':self.id, 'company_id':self.company_id.id, 'config_id':self.config_id.id,
             'currency_id':self.currency_id.id, 'currency_rate':self.currency_rate,
@@ -309,6 +315,13 @@ class PosOrder(models.Model):
                 'custom_attributes':sorted([(value.custom_product_template_attribute_value_id.id,value.custom_value or '') for value in line.custom_attribute_value_ids]),
                 'combo_parent_id':line.combo_parent_id.id, 'combo_item_id':line.combo_item_id.id,
                 'extra_tax_data':line.extra_tax_data})
+            if reward_ids and line.reward_id.id in reward_ids:
+                values['loyalty_reward'] = [line.reward_id.id, line.is_reward_line,
+                    line.reward_identifier_code, line.points_cost]
+                # Native settlement can link a new card to an ordinary reward.
+                # An existing card used as a tender must keep its identity.
+                if line.reward_id.program_id.program_type in {'gift_card', 'ewallet'}:
+                    values['loyalty_reward'].append(line.coupon_id.id)
         result['lines'].sort(key=lambda line:line['uuid'])
         return result
 
@@ -507,7 +520,7 @@ class PosOrder(models.Model):
             return current._response()
         self._revolut_check_payment_readiness()
         priced = self._revolut_price_cart()
-        native = self._revolut_authority_contents()
+        native = self._revolut_authority_contents(priced['basis'].get('loyalty_rewards', []))
         fingerprint = _digest(native)
         if current and current.state != 'revoked' and current.fingerprint == fingerprint and current.canonical['basis'] == priced['basis'] and current.expires_at > fields.Datetime.now():
             slots,target = current._plan(tender_plan)

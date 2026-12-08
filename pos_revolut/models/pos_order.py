@@ -119,6 +119,9 @@ class _RevolutMutation:
                                      and order.state in {"paid", "done", "invoiced"}
                                      and not order.is_refund):
             order._revolut_check_preset_timing(settling=True)
+        orders.filtered(lambda order: order.id in self.unsettled_order_ids
+                        and order.state in {"paid", "done", "invoiced"}
+                        and not order.is_refund)._revolut_check_gift_redemptions()
         orders._check_revolut_order()
 
     def watch_payments(self, payments):
@@ -824,6 +827,9 @@ class PosOrderLine(models.Model):
         "extra_tax_data", "combo_parent_id", "combo_item_id",
         "price_extra", "price_type", "attribute_value_ids", "custom_attribute_value_ids",
     }
+    _REVOLUT_REWARD_MUTATION_FIELDS = {
+        "reward_id", "is_reward_line", "reward_identifier_code", "points_cost", "coupon_id",
+    }
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -840,7 +846,7 @@ class PosOrderLine(models.Model):
             return lines
 
     def write(self, values):
-        if not self._REVOLUT_MUTATION_FIELDS.intersection(values):
+        if not (self._REVOLUT_MUTATION_FIELDS | self._REVOLUT_REWARD_MUTATION_FIELDS).intersection(values):
             return super().write(values)
         self.check_access("write")
         with _revolut_mutation(self.env) as mutation:

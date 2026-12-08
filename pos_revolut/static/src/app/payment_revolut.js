@@ -256,7 +256,24 @@ export class PaymentRevolut extends PaymentInterface {
         )) {
             throw new Error(_t("Could not load canonical checkout data. Reconnect and check status."));
         }
+        // Native POS omits temporary coupon IDs when saving a draft. Keep
+        // their local links when reloading the same reward lines.
+        const provisionalCoupons = new Map(
+            order.lines.filter((line) => line.is_reward_line && line.coupon_id?.id < 0)
+                .map((line) => [line.uuid, {
+                    coupon: line.coupon_id,
+                    rewardId: line.reward_id?.id,
+                    code: line.reward_identifier_code,
+                }])
+        );
         this.pos.models.loadData(missing, [], false);
+        for (const line of order.lines) {
+            const previous = provisionalCoupons.get(line.uuid);
+            if (previous && line.is_reward_line && !line.coupon_id &&
+                line.reward_id?.id === previous.rewardId && line.reward_identifier_code === previous.code) {
+                line.coupon_id = previous.coupon;
+            }
+        }
         for (const payment of order.payment_ids.filter(isRevolut)) {
             const verified = payment.uiState.revolutSnapshot;
             if (canCompleteRevolutTender(payment) && payment.transaction_id === verified.payment_id &&

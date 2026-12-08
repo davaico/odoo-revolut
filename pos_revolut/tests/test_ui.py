@@ -299,6 +299,77 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             ("payment_method_id", "=", method.id),
         ]))
 
+    def test_canonical_refresh_preserves_provisional_loyalty_coupon(self):
+        if "reward_id" not in self.env["pos.order.line"]._fields:
+            self.skipTest("Requires native pos_loyalty")
+        self.partner_a.name = "First Purchase Customer"
+        revolut_method = self._configure_revolut_checkout()
+        program_model = self.env["loyalty.program"]
+        program = program_model.browse(program_model.create_from_template("loyalty")["res_id"])
+        program.write({
+            "name": "First purchase loyalty", "pos_ok": True, "applies_on": "both",
+            "company_id": self.main_pos_config.company_id.id,
+            "pos_config_ids": [Command.set(self.main_pos_config.ids)],
+        })
+        program.reward_ids.ensure_one().write({
+            "required_points": 10, "discount": 10, "discount_mode": "percent",
+        })
+        program.rule_ids.ensure_one().write({
+            "reward_point_mode": "order", "reward_point_amount": 10,
+        })
+
+        def request(method, url, **kwargs):
+            if method == "GET" and url.endswith("/api/terminals"):
+                return self._response({"terminals": [{
+                    "id": self.TERMINAL_ID, "online": True,
+                    "operation_mode": "pos", "location_id": self.LOCATION_ID,
+                }]})
+            if method == "POST" and url.endswith("/api/orders"):
+                return self._response({"id": self.ORDER_ID})
+            if method == "POST" and url.endswith("/payment-intents"):
+                return self._response({"id": self.INTENT_ID, "state": "pending"})
+            if method == "GET" and "/api/payment-intents/" in url:
+                return self._response({
+                    "id": self.INTENT_ID, "order_id": self.ORDER_ID,
+                    "state": "completed", "payment_id": self.PAYMENT_ID,
+                })
+            if method == "GET" and "/api/payments/" in url:
+                return self._response({
+                    "id": self.PAYMENT_ID, "order_id": self.ORDER_ID,
+                    "state": "captured", "amount": 1111,
+                    "currency": self.main_pos_config.currency_id.name,
+                })
+            raise AssertionError(f"Unexpected Revolut request: {method} {url}")
+
+        with patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+            side_effect=request,
+        ) as provider:
+            install_zero_reports(self.env, provider)
+            self.start_pos_tour("pos_revolut_refresh_preserves_provisional_coupon")
+        charged_amounts = [
+            call.kwargs["json"]["amount"]
+            for call in provider.call_args_list
+            if call.args[0] == "POST" and call.args[1].endswith(("/api/orders", "/payment-intents"))
+        ]
+        self.assertEqual(charged_amounts, [1111, 1111])
+
+        self.env.invalidate_all()
+        operation = self.env["pos.revolut.payment.operation"].search([
+            ("payment_method_id", "=", revolut_method.id),
+        ])
+        self.assertRecordValues(operation, [{"state": "verified", "amount_minor": 1111}])
+        order = operation.pos_order_id
+        self.assertRecordValues(order, [{"state": "paid", "amount_total": 11.11}])
+        reward_line = order.lines.filtered("is_reward_line")
+        self.assertEqual(reward_line.coupon_id.program_id, program)
+        history = self.env["loyalty.history"].search([
+            ("order_model", "=", order._name), ("order_id", "=", order.id),
+            ("card_id", "=", reward_line.coupon_id.id),
+        ])
+        self.assertRecordValues(history, [{"issued": 10, "used": 10}])
+        self.assertEqual(reward_line.coupon_id.points, 0)
+
     def test_stale_draft_sync_preserves_payment_recovery(self):
         self._configure_revolut_checkout()
         with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request") as provider:
