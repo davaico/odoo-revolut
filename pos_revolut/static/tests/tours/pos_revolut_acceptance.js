@@ -584,7 +584,7 @@ registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
             trigger: ".payment-screen",
             run() {
                 const order = window.posmodel.get_order();
-                order.lines[0].setQuantity(2);
+                order.lines[0].set_quantity(2);
             },
         },
         PaymentScreen.emptyPaymentlines("24.68"),
