@@ -171,9 +171,12 @@ export class PaymentRevolut extends PaymentInterface {
                 financialSnapshot,
                 preparePayment: (order, line) => this._preparePayment(order, line),
                 recoverPayment: async (order, line) => {
+                    const savedAmount = await this._savedTenderAmount(order, line);
+                    // A saved zero is recoverable only for removal. Positive
+                    // recovery still requires an exact match to the local amount.
                     const result = await this.pos.data.call("pos.order", "revolut_recover_unstarted_payment", [
                         order.id, order.uuid, line.uuid, this.payment_method_id.id,
-                        line.amount, this.pos.currency.id,
+                        savedAmount === 0 ? savedAmount : line.amount, this.pos.currency.id,
                     ]);
                     if (Number.isSafeInteger(result?.recovery_revision)) {
                         order.uiState.revolutRecoveryRevision = result.recovery_revision;
@@ -183,7 +186,7 @@ export class PaymentRevolut extends PaymentInterface {
                 removeRecoveredPayment: async (order, line) => this.pos.data.call(
                     "pos.order", "revolut_remove_unstarted_payment", [
                         order.id, order.uuid, line.uuid, this.payment_method_id.id,
-                        line.amount, this.pos.currency.id,
+                        await this._savedTenderAmount(order, line), this.pos.currency.id,
                     ]),
                 prepareRefund: (order, line) => this._prepareRefund(order, line),
                 restoreRefundOriginals: (order) => restoreRefundOriginals(this.pos, order),
@@ -205,6 +208,20 @@ export class PaymentRevolut extends PaymentInterface {
                 showPreparationError: (line, reason, message) => this._showPreparationError(reason, message),
             },
         });
+    }
+
+    async _savedTenderAmount(order, line) {
+        const state = await this.pos.data.call("pos.order", "revolut_checkout_state", [order.id, order.uuid]);
+        const saved = state.data["pos.payment"]?.find((payment) =>
+            payment.id === line.id && payment.uuid === line.uuid);
+        const retired = state.recovered_tenders?.[line.uuid];
+        const amount = saved?.amount ?? (retired?.state === "retired" &&
+            retired.payment_id === line.id && retired.method_id === this.payment_method_id.id
+            ? retired.minor / 10 ** this.pos.currency.decimal_places : undefined);
+        if (!Number.isFinite(amount)) {
+            throw new Error(_t("The original saved tender could not be identified."));
+        }
+        return amount;
     }
 
     sendPaymentRequest(uuid) {
@@ -423,10 +440,10 @@ export class PaymentRevolut extends PaymentInterface {
             declined: _t("The Revolut payment was declined. You can retry."),
             failed: _t("The Revolut payment failed. You can retry."),
             cancelled: _t("The Revolut payment was cancelled."),
-            processing: _t("The Revolut payment is processing and cannot be cancelled. Wait for its verified result. If Check status appears, use it to check the existing payment."),
-            interrupted: _t("Communication with Revolut was interrupted. The payment may have succeeded. Choose Check status to check the existing payment without sending a new charge."),
+            processing: _t("The Revolut payment is processing and cannot be cancelled. Wait for its verified result."),
+            interrupted: _t("Communication with Revolut was interrupted. Choose Check status. If the result is still unclear, ask a manager to check Revolut Reconciliation. Do not charge again."),
             timed_out: _t("The 60-second Revolut waiting limit expired. The payment is unresolved. Choose Check status to check the existing payment without sending a new charge."),
-            unresolved: _t("The Revolut result is unresolved. Do not charge again or use this terminal until the payment is reconciled. Use Check status to reconcile the existing payment."),
+            unresolved: _t("The Revolut result is unresolved. Choose Check status. If still unclear, ask a manager to open Revolut Reconciliation. Do not charge again or reuse this terminal yet."),
         };
         this.env.services.dialog.add(AlertDialog, {
             title: _t("Revolut Terminal"),
@@ -807,6 +824,14 @@ patch(PaymentScreen.prototype, {
         return super.updateSelectedPaymentline(...arguments);
     },
 
+    async addNewPaymentLine(paymentMethod) {
+        if (paymentMethod.use_payment_terminal === "revolut" && !this.isRefundOrder &&
+            this.currentOrder.getDefaultAmountDueToPayIn(paymentMethod) === 0) {
+            return false;
+        }
+        return super.addNewPaymentLine(...arguments);
+    },
+
     async sendPaymentCancel(line, { remove = true } = {}) {
         if (!isRevolut(line)) {
             return super.sendPaymentCancel(...arguments);
@@ -833,14 +858,21 @@ patch(PaymentScreen.prototype, {
 
     async deletePaymentLine(uuid) {
         const line = this.paymentLines.find((payment) => payment.uuid === uuid);
+        const order = this.currentOrder;
         const actions = paymentActions(line);
-        if (!actions.canDelete || line?.uiState.revolutRecoveryRequired) {
-            if ((actions.shouldCancelBeforeDelete || line.uiState.revolutRecoveryRequired) &&
-                await this.sendPaymentCancel(line, { remove: false })) {
-                if (!line.uiState.revolutRecoveryRequired ||
-                    await line.payment_method_id.payment_terminal.paymentState.removeRecoveredPayment(
-                        this.currentOrder, line)) {
-                    this.currentOrder.removePaymentline(line);
+        if (!actions.canDelete &&
+            (!actions.shouldCancelBeforeDelete || !await this.sendPaymentCancel(line, { remove: false }))) {
+            return;
+        }
+        if (isRevolut(line) && !isRevolutRefund(line) && Number.isInteger(line.id)) {
+            // Require durable server retirement before hiding a saved tender.
+            if (!line.uiState.revolutRetiredPayment &&
+                !await line.payment_method_id.payment_terminal.paymentState.removeRecoveredPayment(order, line)) {
+                return;
+            }
+            if (order.payment_ids.includes(line)) {
+                order.removePaymentline(line);
+                if (this.currentOrder === order) {
                     this.numberBuffer.reset();
                 }
             }
@@ -898,6 +930,7 @@ patch(PaymentScreenPaymentLines.prototype, {
             authority_required: _t("Review or approve the cart — no new payment request sent"),
             preparation_failed: _t("Could not prepare the cart — no new payment request sent"),
             recovery_required: _t("Tender recovery changed — Check status before resuming"),
+            removal_only: _t("No payment was sent. Remove this line with ×."),
             unstarted_recovered: _t("No payment request sent — Resume or remove this line"),
             retired_recovered: _t("This payment line was removed — remove its local copy"),
             terminal_busy: _t("Terminal busy — no payment request sent"),

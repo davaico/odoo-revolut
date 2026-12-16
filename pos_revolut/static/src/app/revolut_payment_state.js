@@ -40,6 +40,7 @@ export function paymentActions(line) {
         };
     }
     const state = line.uiState || {};
+    const removalOnly = state.revolutStartRejected === "removal_only";
     const refund = isRevolutRefund(line);
     const refundStarted = refund && financialStartMayHaveOccurred(line);
     const unstartedRefund = refund && !refundStarted;
@@ -55,14 +56,14 @@ export function paymentActions(line) {
     const reconcile = (state.revolutDiscovering || !unstartedRefund) &&
         !failedRefund && (locked || refund) &&
         !checkoutReady;
-    const retrySafe = !state.revolutDiscovering && !state.revolutRecoveredRetired &&
+    const retrySafe = !state.revolutDiscovering && !state.revolutRecoveredRetired && !removalOnly &&
         (state.revolutSnapshot?.retry_safe === true ||
             (state.revolutUndispatched === true && !financialStartMayHaveOccurred(line)));
     return {
-        canEditAmount: !locked && !failedRefund,
+        canEditAmount: !locked && !failedRefund && !removalOnly,
         canDelete: !locked,
         shouldCancelBeforeDelete: locked && !checkoutReady,
-        blocksCheckout: reconcile || failedRefund || awaitingCheckout,
+        blocksCheckout: reconcile || failedRefund || awaitingCheckout || removalOnly,
         blocksAlternativeTender: reconcile || awaitingCheckout,
         hasExposure: locked || state.revolutStarting || Boolean(line.transaction_id) ||
             line.getPaymentStatus() === "done",
@@ -356,6 +357,9 @@ export class RevolutPaymentState {
         line.uiState.revolutDiscovering = true;
         line.setPaymentStatus("waiting");
         try {
+            if (!checkOnly && line.uiState.revolutStartRejected === "removal_only") {
+                return false;
+            }
             if (line.uiState.revolutRecoveredRetired && !checkOnly) {
                 this.showError(line, "retired_recovered");
                 return false;
@@ -699,8 +703,9 @@ export class RevolutPaymentState {
             line.uiState.revolutRecoveryRevision = proof.recovery_revision;
             line.uiState.revolutStarted = false;
             line.uiState.revolutUndispatched = true;
-            line.uiState.revolutStartRejected = `${proof.recovery_status}_recovered`;
-            line.uiState.revolutLocalOutcome = `${proof.recovery_status}_recovered`;
+            line.uiState.revolutStartRejected = proof.removal_only === true
+                ? "removal_only" : `${proof.recovery_status}_recovered`;
+            line.uiState.revolutLocalOutcome = line.uiState.revolutStartRejected;
         }
         return false;
     }

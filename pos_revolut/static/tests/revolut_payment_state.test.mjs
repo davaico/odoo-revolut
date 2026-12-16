@@ -2228,6 +2228,25 @@ test("explicit status recovery unlocks the original saved unstarted tender witho
     assert.equal(calls.some(({ method }) => method.includes("start")), false);
 });
 
+test("checking a saved zero tender allows removal without offering another charge", async () => {
+    const { state, order, line, calls } = savedUnstarted({
+        recoverPayment: async () => ({ ...unstartedProof, removal_only: true }),
+        removeRecoveredPayment: async () => ({
+            ...unstartedProof, recovery_status: "retired", recovery_revision: 3,
+        }),
+    });
+    line.amount = 2; // The browser amount is stale.
+    await state.request(order, line, { checkOnly: true });
+    assert.equal(paymentActions(line).canResume, false);
+    assert.equal(paymentActions(line).retrySafe, false);
+    assert.equal(paymentActions(line).canDelete, true);
+    assert.equal(paymentActions(line).canEditAmount, false);
+    assert.equal(orderActions(order).blocksCheckout, true);
+    assert.equal(await state.request(order, line), false);
+    assert.equal(await state.removeRecoveredPayment(order, line), true);
+    assert.equal(calls.some(({ method }) => method.includes("start") || method.includes("cancel")), false);
+});
+
 test("saved tender deletion rechecks server authority and repeated denied recovery stays visible", async () => {
     let recoveries = 0;
     const { state, order, line, calls, errors } = savedUnstarted({
