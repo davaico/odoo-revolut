@@ -85,11 +85,9 @@ for (const variant of ["synced", "local", "minimal", "offline", "lost_response",
             { trigger: ".modal:contains('The Revolut payment was cancelled')" },
             Dialog.confirm(),
             ...(["offline", "lost_response"].includes(variant) ? [
-                { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-                Dialog.confirm(),
                 {
                     content: "An unconfirmed removal retains the original tender for explicit recovery",
-                    trigger: ".payment-screen .send_payment_request:contains('Retry')",
+                    trigger: ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')",
                     run() {
                         const expected = JSON.parse(sessionStorage.getItem("ticket68Cancelled"));
                         const actual = tenderSnapshot();

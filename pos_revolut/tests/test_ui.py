@@ -1055,7 +1055,10 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self.assertEqual(operation.revolut_order_id, self.ORDER_ID)
         self.assertEqual(operation.revolut_payment_intent_id, self.INTENT_ID)
         self.assertFalse(operation.revolut_payment_id)
-        if tour != "pos_revolut_pending_cancel":
+        if tour == "pos_revolut_pending_cancel":
+            self.assertFalse(operation.pos_order_id.payment_ids)
+            self.assertEqual(operation.pos_order_id.lines.qty, 2)
+        else:
             self.assertFalse(operation.pos_payment_id)
             self.assertFalse(operation.pos_order_id.payment_ids)
             dispatches = self.env["pos.revolut.payment.dispatch"].sudo().search([

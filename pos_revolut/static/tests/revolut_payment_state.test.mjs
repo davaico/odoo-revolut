@@ -690,6 +690,15 @@ test("valid processing times out and a later check recovers capture without star
     assert.equal(paymentActions(line).retrySafe, false);
     assert.equal(orderActions(order).blocksAlternativeTender, true);
     assert.equal(calls.filter(({ method }) => method === "revolut_mark_timeout").length, 1);
+    const recheck = state.request(order, line, { checkOnly: true });
+    await tick();
+    clock.advance(60000);
+    assert.equal(await recheck, false);
+    assert.deepEqual(errors, ["timed_out", "status_timed_out"]);
+    assert.equal(paymentActions(line).canDelete, false);
+    assert.equal(paymentActions(line).canEditAmount, false);
+    assert.equal(orderActions(order).blocksCheckout, true);
+    assert.equal(orderActions(order).blocksAlternativeTender, true);
     captured = true;
     assert.equal(await state.request(order, line, { checkOnly: true }), true);
     assert.equal(line.transaction_id, "pay-72");
@@ -1742,22 +1751,24 @@ test("a cancelled preparation stays undispatched through check and reload until 
     assert.equal(clock.now(), 0);
 });
 
-test("a failed sale preparation leaves the line editable and removable without offering Resume", async () => {
+test("a rejected draft sale can be checked and removed without starting payment", async () => {
     const { state, order, line, calls, errors } = fixture({
         preparePayment: async () => {
             throw new Error("Select the exact original draft sale for Revolut payment.");
         },
+        removeRecoveredPayment: async () => ({ ...unstartedProof, recovery_status: "retired" }),
     });
+    order.id = 42;
+    line.id = 43;
     assert.equal(await state.request(order, line), false);
-    assert.equal(line.uiState.revolutUndispatched, true);
-    assert.equal(line.uiState.revolutStarted, false);
     assert.equal(paymentActions(line).canEditAmount, true);
     assert.equal(paymentActions(line).canDelete, true);
-    assert.equal(paymentActions(line).canResume, false);
+    assert.equal(paymentActions(line).canResume, true);
     assert.equal(orderActions(order).blocksAlternativeTender, false);
     assert.equal(paymentOutcome(line), "preparation_failed");
     assert.deepEqual(errors, ["preparation_failed"]);
     assert.equal(await state.request(order, line, { checkOnly: true }), false);
+    assert.equal(await state.removeRecoveredPayment(order, line), true);
     assert.deepEqual(calls.map(({ method }) => method), ["revolut_find_payment", "revolut_find_payment"]);
 });
 
@@ -2352,6 +2363,109 @@ test("recovery that finds a concurrent existing operation retains its exposure",
     assert.equal(calls.some(({ method }) => method.includes("start")), false);
 });
 
+
+for (const pollResult of ["sleeping", "offline", "verified"]) {
+    test(`confirmed Cancel settles a ${pollResult} poll before removal`, async () => {
+        const inFlight = pollResult !== "sleeping";
+        const poll = deferred();
+        let removals = 0;
+        const { state, order, line, clock, calls, errors } = fixture({
+            call(method) {
+                if (method === "revolut_start_payment") {
+                    return { operation_id: 46, state: "pending" };
+                }
+                if (method === "revolut_poll_payment") {
+                    return poll.promise;
+                }
+                if (method === "revolut_cancel_payment") {
+                    return { operation_id: 46, state: "cancelled", retry_safe: true };
+                }
+                return false;
+            },
+            removeRecoveredPayment: async () => {
+                removals++;
+                return { ...unstartedProof, recovery_status: "retired" };
+            },
+        });
+        order.id = 42;
+        line.id = 43;
+        const request = state.request(order, line);
+        await tick();
+        if (inFlight) {
+            clock.advance(1000);
+            await tick();
+        }
+        assert.equal(await state.screenCancel(order, line, () => {}, () => {}), true);
+        const removal = state.removeRecoveredPayment(order, line);
+        await tick();
+        if (inFlight) {
+            assert.equal(removals, 0);
+            if (pollResult === "verified") {
+                poll.resolve({ operation_id: 46, state: "verified", payment_id: "paid-46", order_id: "rev-46" });
+                assert.equal(await request, true);
+                assert.equal(await removal, false);
+                assert.equal(removals, 0);
+                assert.equal(line.transaction_id, "paid-46");
+                assert.equal(paymentActions(line).canDelete, false);
+                return;
+            }
+            poll.reject(new Error("Late poll lost its connection"));
+        } else {
+            clock.advance(1000);
+            await tick();
+            poll.resolve({ operation_id: 46, state: "pending" });
+        }
+        assert.equal(await request, false);
+        assert.equal(await removal, true);
+        assert.equal(removals, 1);
+        assert.equal(calls.filter(({method}) => method === "revolut_poll_payment").length, Number(inFlight));
+        assert.deepEqual(errors, ["cancelled"]);
+    });
+}
+
+test("lost zero-line removal can still check for a committed retirement", async () => {
+    let retired = false;
+    const { state, order, line, calls } = savedUnstarted({
+        recoverPayment: async () => retired
+            ? { ...unstartedProof, recovery_status: "retired" }
+            : { ...unstartedProof, removal_only: true },
+        removeRecoveredPayment: async () => {
+            retired = true;
+            throw new Error("Lost response");
+        },
+    });
+    line.amount = 0;
+    await state.request(order, line, { checkOnly: true });
+    assert.equal(paymentActions(line).removalOnly, true);
+    assert.equal(await state.removeRecoveredPayment(order, line), false);
+    assert.equal(paymentActions(line).removalOnly, false);
+    assert.equal(paymentActions(line).retrySafe, false);
+    await state.request(order, line, { checkOnly: true });
+    assert.equal(line.uiState.revolutRecoveredRetired, true);
+    assert.equal(paymentActions(line).canDelete, true);
+    assert.equal(calls.some(({ method }) => method.includes("start")), false);
+});
+
+test("losing the removal response after cancellation keeps only safe removal available", async () => {
+    let attempts = 0;
+    const { state, order, line, calls, errors } = savedUnstarted({
+        removeRecoveredPayment: async () => {
+            if (++attempts === 1) {
+                throw new Error("Lost response");
+            }
+            return { ...unstartedProof, recovery_status: "retired" };
+        },
+    });
+    state.remember(line, { operation_id: 46, state: "cancelled", retry_safe: true });
+    assert.equal(await state.removeRecoveredPayment(order, line), false);
+    assert.equal(paymentActions(line).removalOnly, true);
+    assert.equal(paymentActions(line).retrySafe, false);
+    assert.equal(paymentActions(line).canDelete, true);
+    assert.equal(await state.request(order, line), false);
+    assert.equal(await state.removeRecoveredPayment(order, line), true);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(calls, []);
+});
 
 test("native removal consumes durable retired authority before releasing the local tender", async () => {
     const retirement = deferred();

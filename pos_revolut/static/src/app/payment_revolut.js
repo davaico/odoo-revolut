@@ -447,7 +447,7 @@ export class PaymentRevolut extends PaymentInterface {
                     isRevolutRefund(line)
                         ? _t("No refund request was sent from this line. Correct the return, then use Resume, or remove this line. Check status only checks for an existing refund.")
                         : state === "preparation_failed"
-                            ? _t("No new payment request was sent. Remove the Revolut line to change payment methods, or correct the cart and retry.")
+                            ? _t("No new payment request was sent. Remove the Revolut line to change payment methods, or correct the cart and use Resume.")
                             : _t("No payment request was sent from this line. Correct the cart, then use Resume, or remove this line. Check status only checks for an existing payment."),
                 ].join("\n\n"),
             });
@@ -481,6 +481,7 @@ export class PaymentRevolut extends PaymentInterface {
             cancelled: _t("The Revolut payment was cancelled."),
             processing: _t("The Revolut payment is processing and cannot be cancelled. Wait for its verified result."),
             interrupted: _t("Communication with Revolut was interrupted. Choose Check status. If the result is still unclear, ask a manager to check Revolut Reconciliation. Do not charge again."),
+            status_timed_out: _t("The payment is still unconfirmed. Please ask a manager to open Revolut Reconciliation. Do not charge again."),
             timed_out: _t("The 60-second Revolut waiting limit expired. The payment is unresolved. Choose Check status to check the existing payment without sending a new charge."),
             unresolved: _t("The Revolut result is unresolved. Choose Check status. If still unclear, ask a manager to open Revolut Reconciliation. Do not charge again or reuse this terminal yet."),
         };
@@ -927,7 +928,7 @@ patch(PaymentScreen.prototype, {
             }
         }
         if (orderActions(this.currentOrder).blocksCheckout) {
-            const removalOnly = this.currentOrder.payment_ids.some((line) => line.uiState?.revolutStartRejected === "removal_only");
+            const removalOnly = this.currentOrder.payment_ids.some((line) => paymentActions(line).removalOnly);
             this.dialog.add(AlertDialog, {
                 title: removalOnly ? _t("Revolut payment") : _t("Revolut reconciliation required"),
                 body: removalOnly
@@ -1090,7 +1091,9 @@ patch(PaymentScreenPaymentLines.prototype, {
             authority_required: _t("Review or approve the cart — no new payment request sent"),
             preparation_failed: _t("Could not prepare the cart — no new payment request sent"),
             recovery_required: _t("Tender recovery changed — Check status before resuming"),
-            removal_only: _t("No payment was sent. Remove this line with ×."),
+            removal_only: line.uiState.revolutSnapshot?.state === "cancelled"
+                ? _t("Payment cancelled. Remove this line with ×.")
+                : _t("No payment was sent. Remove this line with ×."),
             unstarted_recovered: _t("No payment request sent — Resume or remove this line"),
             retired_recovered: _t("This payment line was removed — remove its local copy"),
             terminal_busy: _t("Terminal busy — no payment request sent"),
@@ -1105,13 +1108,7 @@ patch(PaymentScreenPaymentLines.prototype, {
         return messages[outcome] || _t("Payment unresolved");
     },
 
-    revolutCanRetry(line) {
-        return paymentActions(line).retrySafe;
-    },
-
-    revolutCanResume(line) {
-        return paymentActions(line).canResume;
-    },
+    revolutActions: paymentActions,
 });
 
 register_payment_method("revolut", PaymentRevolut);

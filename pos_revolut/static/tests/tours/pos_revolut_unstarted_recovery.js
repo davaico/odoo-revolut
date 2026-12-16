@@ -33,7 +33,7 @@ registry.category("web_tour.tours").add("pos_revolut_unstarted_prepare_failure",
         Dialog.confirm(),
         {
             content: "Keep the exact saved waiting tender without local failure evidence",
-            trigger: ".payment-screen .send_payment_request:contains('Retry')",
+            trigger: ".payment-screen .send_payment_request:contains('Resume')",
             run() {
                 const pos = window.posmodel;
                 const order = pos.get_order();

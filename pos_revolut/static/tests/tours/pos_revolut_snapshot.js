@@ -223,7 +223,7 @@ function rejectedSteps(refund) {
         checkStatusTwice(refund),
         {
             content: "Correct the real cart without replacing the order or payment line",
-            trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
+            trigger: ".payment-screen .send_payment_request:contains('Resume')",
             async run() {
                 const pos = window.posmodel;
                 const order = pos.get_order();
@@ -253,7 +253,7 @@ for (const refund of [false, true]) {
             ...reopenRevolutOrder(() => identity().orderUuid),
             {
                 content: "Reload retains definite non-dispatch proof and stable identities",
-                trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
+                trigger: ".payment-screen .send_payment_request:contains('Resume')",
                 run() {
                     observeRpc();
                     checkUndispatchedLine(refund);
@@ -265,7 +265,7 @@ for (const refund of [false, true]) {
             checkStatusTwice(refund),
             {
                 content: "Repeated action clicks submit one corrected financial request",
-                trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
+                trigger: ".payment-screen .send_payment_request:contains('Resume')",
                 async run() {
                     this.anchor.click();
                     this.anchor.click();
