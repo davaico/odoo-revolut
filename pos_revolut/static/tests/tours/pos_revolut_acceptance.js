@@ -346,14 +346,28 @@ registry.category("web_tour.tours").add("pos_revolut_reload_late_success", {
     ].flat(),
 });
 
-registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
-    steps: () => [
+function pendingCancelSteps(lostResponse) {
+    return [
         Chrome.startPoS(),
         ProductScreen.addOrderline("Desk Pad"),
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Revolut"),
         {
             trigger: ".payment-screen .electronic_status:contains('Waiting for card')",
+            run() {
+                if (lostResponse) {
+                    const data = window.posmodel.data;
+                    const call = data.call.bind(data);
+                    data.call = async (model, method, ...args) => {
+                        const result = await call(model, method, ...args);
+                        if (method === "revolut_remove_unstarted_payment") {
+                            data.call = call;
+                            throw new Error("Lost committed removal response");
+                        }
+                        return result;
+                    };
+                }
+            },
         },
         {
             trigger: ".payment-screen .send_payment_cancel",
@@ -363,11 +377,30 @@ registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
             trigger: ".modal:contains('The Revolut payment was cancelled')",
         },
         Dialog.confirm(),
+        ...(lostResponse ? [
+            { trigger: ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')" },
+            PaymentScreen.clickPaymentlineDelButton("Revolut", "12.34"),
+        ] : []),
+        PaymentScreen.emptyPaymentlines("12.34"),
         {
-            content: "Cancelled payment remains unpaid and can be retried",
-            trigger: ".payment-screen .send_payment_request",
+            content: "The original cart can be edited after the cancelled tender is removed",
+            trigger: ".payment-screen",
+            async run() {
+                const order = window.posmodel.getOrder();
+                order.lines[0].setQuantity(2);
+                await window.posmodel.syncAllOrders({ orders: [order], force: true, throw: true });
+            },
         },
-    ].flat(),
+        PaymentScreen.emptyPaymentlines("24.68"),
+    ].flat();
+}
+
+registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
+    steps: () => pendingCancelSteps(false),
+});
+
+registry.category("web_tour.tours").add("pos_revolut_cancel_lost_removal", {
+    steps: () => pendingCancelSteps(true),
 });
 
 function revolutCheckoutSteps() {
@@ -442,8 +475,7 @@ registry.category("web_tour.tours").add("pos_revolut_interrupted", {
 registry.category("web_tour.tours").add("pos_revolut_timed_out", {
     steps: () => {
         let originalNow;
-        return [
-            ...revolutCheckoutSteps(),
+        const waitForTimeout = (message) => [
             {
                 content: "Advance the browser clock beyond the 60-second foreground limit",
                 trigger: ".payment-screen .electronic_status:contains('Waiting for card')",
@@ -465,13 +497,19 @@ registry.category("web_tour.tours").add("pos_revolut_timed_out", {
                 },
             },
             {
-                trigger: ".modal:contains('60-second Revolut waiting limit expired')",
+                trigger: `.modal:contains('${message}')`,
                 run() {
                     Date.now = originalNow;
                 },
             },
             Dialog.confirm(),
             { trigger: ".payment-screen .electronic_status:contains('Waiting limit expired')" },
+        ];
+        return [
+            ...revolutCheckoutSteps(),
+            ...waitForTimeout("60-second Revolut waiting limit expired"),
+            { trigger: ".payment-screen .send_payment_request:contains('Check status')", run: "click" },
+            ...waitForTimeout("ask a manager to open Revolut Reconciliation"),
             { trigger: ".payment-screen .send_payment_request:contains('Check status')" },
             PaymentScreen.clickNumpad("9"),
             PaymentScreen.selectedPaymentlineHas("Revolut", "12.34"),
