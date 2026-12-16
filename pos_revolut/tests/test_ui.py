@@ -609,6 +609,12 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self.assertEqual(len([call for call in calls if call[0] == "POST"]), 2)
 
     def test_pending_cancellation_preserves_unpaid_order(self):
+        self._run_pending_cancellation("pos_revolut_pending_cancel")
+
+    def test_cancelled_payment_removal_lost_response_is_retryable(self):
+        self._run_pending_cancellation("pos_revolut_cancel_lost_removal")
+
+    def _run_pending_cancellation(self, tour):
         revolut_method = self._configure_revolut_checkout()
         cancelled = False
         cancel_calls = 0
@@ -647,7 +653,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             side_effect=request,
         ) as provider:
             install_zero_reports(self.env, provider)
-            self.start_pos_tour("pos_revolut_pending_cancel")
+            self.start_pos_tour(tour)
 
         self.env.invalidate_all()
         operation = self.env["pos.revolut.payment.operation"].search(
@@ -655,6 +661,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         )
         self.assertEqual(operation.state, "cancelled")
         self.assertNotEqual(operation.pos_order_id.state, "paid")
+        self.assertFalse(operation.pos_order_id.payment_ids)
+        self.assertEqual(operation.pos_order_id.lines.qty, 2)
         self.assertEqual(cancel_calls, 1)
 
     def _run_unclaimed_worker_recovery(self, stage):
