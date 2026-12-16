@@ -36,6 +36,13 @@ function financialStartMayHaveOccurred(line) {
             ["retry", "waitingCard", "waitingCancel"].includes(line.getPaymentStatus())));
 }
 
+export function needsSavedSaleRecovery(line) {
+    const order = line?.pos_order_id;
+    return isRevolut(line) && !isRevolutRefund(line) && order?.state === "draft" &&
+        Number.isInteger(order.id) && Number.isInteger(line.id) &&
+        line.payment_status === "done" && !line.uiState?.revolutSnapshot;
+}
+
 export function paymentActions(line) {
     if (!isRevolut(line)) {
         return {
@@ -56,7 +63,7 @@ export function paymentActions(line) {
     const locked = state.revolutDiscovering ||
         (!unstartedRefund && !failedRefund && !state.revolutSelectingAllocation &&
         !state.revolutSnapshot?.retry_safe &&
-        (financialStartMayHaveOccurred(line) ||
+        (needsSavedSaleRecovery(line) || financialStartMayHaveOccurred(line) ||
             (state.revolutUndispatched !== true && line.getPaymentStatus() === "waiting")));
     const reconcile = (state.revolutDiscovering || !unstartedRefund) &&
         !failedRefund && (locked || refund) &&
@@ -204,6 +211,32 @@ export class RevolutPaymentState {
             if (paymentResponseSuccessful(line, true)) {
                 line.setPaymentStatus("done");
             }
+        }
+    }
+
+    async restoreSavedSale(order, line) {
+        let result;
+        try {
+            result = await this.clock.before(this.adapter.call("revolut_find_payment", [
+                [this.methodId], order.uuid, line.uuid,
+            ]), this.clock.now() + PAYMENT_TIMEOUT_MS);
+        } catch {
+            // Keep the saved tender guarded and allow Validate to retry the read.
+            return;
+        }
+        if (!order.payment_ids.includes(line) || line.pos_order_id !== order ||
+            !needsSavedSaleRecovery(line) || result?.state !== "verified" ||
+            !result.operation_id || !result.payment_id || !result.order_id) {
+            return;
+        }
+
+        // Odoo already projected the verified tender into this draft. Confirm
+        // that exact projection without reloading the cart or editing any tender.
+        const paidMinor = result.authorization_id ? result.gross_amount_minor : result.captured_amount_minor;
+        if (line.transaction_id === result.payment_id && line.payment_ref_no === result.order_id &&
+            Math.round(line.amount * 10 ** order.currency.decimal_places) === paidMinor) {
+            this.remember(line, result);
+            line.uiState.revolutCheckoutRestored = true;
         }
     }
 

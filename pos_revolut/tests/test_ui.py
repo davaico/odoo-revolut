@@ -1144,6 +1144,75 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_missing_tip_preparation_reload_resumes_original_tender_once(self):
         self._run_unstarted_tender_reload(resume=True)
 
+    def test_reopened_verified_sale_validates_after_removing_saved_zero_tender(self):
+        from ..models.cart_authorization import _authority_mutation
+
+        method = self._configure_revolut_checkout()
+        session = self.main_pos_config.current_session_id
+        self.desk_pad.list_price = 2
+        line_uuid = str(uuid4())
+        order = self.env["pos.order"].create({
+            "session_id": session.id, "uuid": str(uuid4()), "state": "draft",
+            "pricelist_id": self.main_pos_config.pricelist_id.id,
+            "amount_total": 2, "amount_tax": 0, "amount_paid": 0, "amount_return": 0,
+            "lines": [Command.create({
+                "uuid": str(uuid4()), "product_id": self.desk_pad.product_variant_id.id,
+                "qty": 1, "price_unit": 2, "price_subtotal": 2, "price_subtotal_incl": 2,
+                "tax_ids": [Command.clear()],
+            })],
+            "payment_ids": [Command.create({
+                "uuid": line_uuid, "payment_method_id": method.id,
+                "amount": 2, "payment_status": "waiting",
+            })],
+        })
+        payment = order.payment_ids
+        authority = order.revolut_prepare_payment(order.id, order.uuid, 0, [{
+            "uuid": line_uuid, "payment_method_id": method.id, "amount": 2,
+        }])
+        provider_fixture = TerminalTipFixtures()
+        provider_fixture.method, provider_fixture.order = method, order
+        provider_fixture.provider_order_id = self.ORDER_ID
+        provider_fixture.provider_intent_id = self.INTENT_ID
+        provider_fixture.provider_payment_id = self.PAYMENT_ID
+        provider_fixture.base_minor = provider_fixture.gross_minor = 200
+        provider_fixture.tip_minor = provider_fixture.report_post_count = 0
+        provider_fixture.report_status = "completed"
+        provider_fixture.csv_content = provider_fixture.order_payments = None
+        with patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+            side_effect=provider_fixture.provider_response,
+        ):
+            started = method.revolut_start_payment(
+                session.id, order.uuid, line_uuid, 2, order.currency_id.id, False, False,
+                authority["authorization_id"], authority["cart_version"], authority["tender_revision"],
+            )
+            verified = method.revolut_poll_payment(started["operation_id"], order.uuid, line_uuid)
+        self.assertEqual(verified["state"], "verified")
+        self.env.invalidate_all()
+        self.assertEqual(order.state, "draft")
+        self.assertEqual(payment.payment_status, "done")
+        self.assertEqual(payment.transaction_id, self.PAYMENT_ID)
+        with _authority_mutation(self.env):
+            zero = self.env["pos.payment"].create({
+                "pos_order_id": order.id, "uuid": str(uuid4()), "payment_method_id": method.id,
+                "amount": 0, "payment_status": "waiting",
+            })
+
+        with patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+            side_effect=AssertionError("Reopening checkout must not contact Revolut"),
+        ) as provider:
+            self.start_pos_tour("pos_revolut_reopened_verified_zero_removal")
+            self.env.invalidate_all()
+            self.assertFalse(zero.exists())
+            operations = self.env["pos.revolut.payment.operation"].search([("order_uuid", "=", order.uuid)])
+            self._assert_restored_checkout(operations, 2, self.PAYMENT_ID, self.ORDER_ID)
+            self.assertEqual(operations.id, verified["operation_id"])
+            self.assertEqual(operations.pos_payment_id, payment)
+            result = session.with_user(self.pos_admin).close_session_from_ui()
+            self.assertEqual(session.state, "closed", result)
+            provider.assert_not_called()
+
     def test_saved_zero_tender_can_be_checked_and_removed_for_cash(self):
         self._run_unstarted_tender_reload(resume=False, zero=True)
 

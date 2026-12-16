@@ -137,6 +137,43 @@ const recoveredRefund = {
     original_order_id: "sale-10", return_total_minor: 1003,
 };
 
+test("Validate recovers only the existing verified sale matching the saved native tender", async () => {
+    const verified = {
+        operation_id: 20, state: "verified", payment_id: "payment-20", order_id: "sale-20",
+        authorization_id: 3, gross_amount_minor: 1234,
+    };
+    let reply;
+    const { state, order, line, calls } = fixture({
+        call() {
+            if (reply instanceof Error) {
+                throw reply;
+            }
+            return reply;
+        },
+    });
+    order.id = 42;
+    Object.assign(line, { id: 43, payment_status: "done",
+        transaction_id: verified.payment_id, payment_ref_no: verified.order_id });
+    for (reply of [
+        new Error("offline"), false, { ...verified, state: "pending" },
+        { ...verified, payment_id: "different-payment" }, { ...verified, order_id: "different-order" },
+        { ...verified, gross_amount_minor: 1233 },
+    ]) {
+        await state.restoreSavedSale(order, line);
+        assert.equal(orderActions(order).blocksCheckout, true);
+        assert.equal(line.payment_status, "done");
+        assert.equal(line.uiState.revolutSnapshot, undefined);
+    }
+    reply = verified;
+    await state.restoreSavedSale(order, line);
+    assert.equal(orderActions(order).blocksCheckout, false);
+    assert.equal(paymentResponseSuccessful(line, true), true);
+    assert.equal(line.uiState.revolutSnapshot, verified);
+    assert.deepEqual(calls, Array.from({ length: 7 }, () => ({
+        method: "revolut_find_payment", args: [[7], order.uuid, line.uuid],
+    })));
+});
+
 test("Resume is available only for a safely rejected payment or refund outside discovery", () => {
     for (const refund of [false, true]) {
         for (const rejection of ["terminal_busy", "snapshot_invalid", "authority_required", false]) {
