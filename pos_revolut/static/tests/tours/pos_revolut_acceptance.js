@@ -346,7 +346,7 @@ registry.category("web_tour.tours").add("pos_revolut_reload_late_success", {
     ].flat(),
 });
 
-function pendingCancelSteps(lostResponse) {
+function pendingCancelSteps(removalFailure) {
     return [
         Chrome.startPoS(),
         ProductScreen.addOrderline("Desk Pad"),
@@ -355,16 +355,19 @@ function pendingCancelSteps(lostResponse) {
         {
             trigger: ".payment-screen .electronic_status:contains('Waiting for card')",
             run() {
-                if (lostResponse) {
+                if (removalFailure) {
                     const data = window.posmodel.data;
                     const call = data.call.bind(data);
                     data.call = async (model, method, ...args) => {
-                        const result = await call(model, method, ...args);
                         if (method === "revolut_remove_unstarted_payment") {
                             data.call = call;
+                            if (removalFailure === "access_denied") {
+                                throw { data: { name: "odoo.exceptions.AccessError" } };
+                            }
+                            await call(model, method, ...args);
                             throw new Error("Lost committed removal response");
                         }
-                        return result;
+                        return call(model, method, ...args);
                     };
                 }
             },
@@ -377,8 +380,10 @@ function pendingCancelSteps(lostResponse) {
             trigger: ".modal:contains('The Revolut payment was cancelled')",
         },
         Dialog.confirm(),
-        ...(lostResponse ? [
-            { trigger: ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')" },
+        ...(removalFailure ? [
+            { trigger: removalFailure === "access_denied"
+                ? ".payment-screen .electronic_status:contains('Register access required')"
+                : ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')" },
             PaymentScreen.clickPaymentlineDelButton("Revolut", "12.34"),
         ] : []),
         PaymentScreen.emptyPaymentlines("12.34"),
@@ -396,11 +401,15 @@ function pendingCancelSteps(lostResponse) {
 }
 
 registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
-    steps: () => pendingCancelSteps(false),
+    steps: () => pendingCancelSteps(),
 });
 
 registry.category("web_tour.tours").add("pos_revolut_cancel_lost_removal", {
-    steps: () => pendingCancelSteps(true),
+    steps: () => pendingCancelSteps("lost_response"),
+});
+
+registry.category("web_tour.tours").add("pos_revolut_cancel_access_denied", {
+    steps: () => pendingCancelSteps("access_denied"),
 });
 
 function revolutCheckoutSteps() {

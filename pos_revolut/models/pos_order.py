@@ -77,7 +77,7 @@ class _RevolutMutation:
             if order._revolut_has_exposure():
                 self.identities[order.id] = _order_identity(order)
             if order.revolut_recovered_tenders or order.payment_ids.filtered(lambda payment: payment._revolut_retains_sale_identity()):
-                self.recovery_identities[order.id] = (_order_ownership(order), order.is_refund)
+                self.recovery_identities[order.id] = (_order_ownership(order), order.is_refund, order.state)
             if order.state in {"paid", "done"} and order._revolut_return_source():
                 self.identities[order.id] = _order_identity(order)
                 self.settled_returns[order.id] = order._revolut_order_values()["lines"]
@@ -99,17 +99,16 @@ class _RevolutMutation:
                 order._revolut_order_values()["lines"] != self.settled_returns[order_id]
             ):
                 raise UserError(_("Completed Revolut return contents cannot be changed."))
-        for order_id, (ownership, was_refund) in self.recovery_identities.items():
+        for order_id, (ownership, was_refund, original_state) in self.recovery_identities.items():
             order = self.env['pos.order'].browse(order_id).exists()
             if not order or _order_ownership(order) != ownership:
                 raise UserError(_("Keep the original Revolut checkout ownership and currency."))
             if order.is_refund != was_refund:
-                # Retired, uncharged tenders keep their audit history when the
-                # cashier reuses the saved draft to complete a native return.
+                # A draft can switch between sale and return once all unused
+                # Revolut tenders are retired. Keep their audit history.
                 tenders = order.revolut_recovered_tenders or {}
                 if (
-                    not order.is_refund
-                    or order_id not in self.unsettled_order_ids
+                    original_state != "draft"
                     or not tenders
                     or any(tender["state"] != "retired" for tender in tenders.values())
                     or any(payment.payment_method_id.use_payment_terminal == "revolut"
