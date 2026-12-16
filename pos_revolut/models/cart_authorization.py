@@ -326,24 +326,29 @@ class PosOrder(models.Model):
         result['lines'].sort(key=lambda line:line['uuid'])
         return result
 
-    def _revolut_check_prepare_identity(self, uuid):
+    def _revolut_check_draft_identity(self, uuid):
         self.ensure_one()
         if not self.env.user.has_group('point_of_sale.group_pos_user'):
             raise AccessError(_('Only POS staff can authorize checkout.'))
         self.check_access('write')
         self.config_id._check_revolut_register_access(session=self.session_id, order=self)
-        if self.uuid != uuid or self.company_id not in self.env.companies or self.state != 'draft' or self.is_refund:
+        if self.uuid != uuid or self.company_id not in self.env.companies or self.state != 'draft':
             raise UserError(_('Select the exact original draft sale for Revolut payment.'))
         if self.session_id.state != 'opened' or self.company_id != self.session_id.company_id or self.config_id != self.session_id.config_id or self.currency_id != self.session_id.currency_id:
             raise UserError(_('The original POS session must be open and ownership unchanged.'))
         if self.env['pos.order'].sudo().search_count([('company_id','=',self.company_id.id),('uuid','=',uuid)]) != 1:
             raise UserError(_('The persisted order identity is ambiguous.'))
+        if 'table_id' in self._fields and self.table_id and self.config_id not in self.table_id.floor_id.pos_config_ids:
+            raise UserError(_('The table does not belong to the original POS configuration.'))
+
+    def _revolut_check_prepare_identity(self, uuid):
+        self._revolut_check_draft_identity(uuid)
+        if self.is_refund:
+            raise UserError(_('Select the exact original draft sale for Revolut payment.'))
         if 'set_tip_after_payment' in self.config_id._fields and self.config_id.set_tip_after_payment:
             raise UserError(_('Disable post-payment tip adjustment and use Revolut terminal tips during payment.'))
         if self.currency_id.decimal_places > 6:
             raise UserError(_('The terminal report cannot represent this currency precision.'))
-        if 'table_id' in self._fields and self.table_id and self.config_id not in self.table_id.floor_id.pos_config_ids:
-            raise UserError(_('The table does not belong to the original POS configuration.'))
 
     def _revolut_check_payment_readiness(self):
         self.ensure_one()
@@ -376,10 +381,10 @@ class PosOrder(models.Model):
                     order = env['pos.order'].browse(order_id).exists()
                     if not order:
                         raise UserError(_('Save the original draft before recovering its tender.'))
-                    order._revolut_check_prepare_identity(uuid)
+                    order._revolut_check_draft_identity(uuid)
                     from .return_allocation import ReturnAllocation
                     ReturnAllocation(env).acquire_native_mutation(order)
-                    order._revolut_check_prepare_identity(uuid)
+                    order._revolut_check_draft_identity(uuid)
                     payment = order.payment_ids.filtered(lambda item: item.uuid == payment_line_uuid)
                     previous = (order.revolut_recovered_tenders or {}).get(payment_line_uuid)
                     if not payment and previous and previous.get('state') == 'retired' and previous.get('method_id') == payment_method_id and previous.get('minor') == _tender_amount(order.currency_id, amount)[1] and currency_id == order.currency_id.id:
@@ -398,12 +403,24 @@ class PosOrder(models.Model):
                     # owner must never disappear behind the caller's company.
                     operations = env['pos.revolut.payment.operation'].sudo().search([
                         '|', ('payment_line_uuid', '=', payment_line_uuid), ('pos_payment_id', '=', payment.id)], order='id desc')
-                    if operations:
-                        for operation in operations:
-                            if operation.company_id != order.company_id or operation.order_uuid != order.uuid or operation.pos_session_id != order.session_id or operation.payment_method_id != method or operation.currency_id != order.currency_id or operation.amount_minor != minor or (operation.pos_order_id and operation.pos_order_id != order) or (operation.pos_payment_id and operation.pos_payment_id != payment):
-                                raise UserError(_('The retained payment history does not match this tender.'))
-                            operation.with_env(env)._check_revolut_register_access()
-                    if operations and not (remove and minor > 0 and all(operation.retry_safe for operation in operations)):
+                    # A failed attempt keeps its original amount even after the
+                    # cashier edits the draft. Only explicit removal can ignore it.
+                    retire_history = remove and all(
+                        op.retry_safe and op.state != 'verified' for op in operations
+                    )
+                    for operation in operations:
+                        if (
+                            operation.company_id != order.company_id or operation.order_uuid != order.uuid
+                            or operation.payment_line_uuid != payment_line_uuid
+                            or operation.pos_session_id != order.session_id or operation.payment_method_id != method
+                            or operation.currency_id != order.currency_id
+                            or (not retire_history and operation.amount_minor != minor)
+                            or (operation.pos_order_id and operation.pos_order_id != order)
+                            or (operation.pos_payment_id and operation.pos_payment_id != payment)
+                        ):
+                            raise UserError(_('The retained payment history does not match this tender.'))
+                        operation.with_env(env)._check_revolut_register_access()
+                    if operations and not retire_history:
                         result = {**operations.operation_snapshot(operations[0]), 'recovery_status': 'existing_operation'}
                     else:
                         # Explicit removal may retire proven safe attempts;
@@ -425,7 +442,7 @@ class PosOrder(models.Model):
                             'payment_line_uuid': payment_line_uuid, 'recovery_revision': order.revolut_recovery_revision}
                         if remove:
                             result['recovery_status'] = 'retired'
-                        elif minor == 0:
+                        elif minor == 0 or order.is_refund:
                             result['removal_only'] = True
                     cursor.commit()
                     return result

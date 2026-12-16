@@ -550,6 +550,45 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
         self.provider(base=6000)
         self.assertTrue(self.start(fresh, 60, second_uuid)['operation_id'])
 
+    def test_rejected_sale_on_return_draft_can_retire_unused_positive_tender(self):
+        # A stale POS can still show a sale while the saved cart is a return.
+        self.order.write({'is_refund': True})
+        payment = self.saved_tender()
+        with self.assertRaisesRegex(UserError, 'exact original draft sale'):
+            self.prepare()
+        with self.assertRaises(UserError):
+            self.recover(uuid=str(uuid4()), remove=True)
+        proof = self.recover()
+        self.assertTrue(proof['removal_only'])
+        self.assertEqual(self.recover(remove=True)['recovery_status'], 'retired')
+        self.env.invalidate_all()
+        self.assertFalse(payment.exists())
+        self.assertTrue(self.order.is_refund)
+        self.assertEqual(self.order.revolut_recovered_tenders[self.line_uuid]['state'], 'retired')
+        self.request.assert_not_called()
+
+    def test_saved_amount_edit_after_safe_failure_allows_only_exact_removal(self):
+        payment = self.saved_tender()
+        unavailable = Mock(status_code=200)
+        unavailable.json.return_value = {'terminals': []}
+        self.request.side_effect = None
+        self.request.return_value = unavailable
+        failed = self.start(self.prepare())
+        self.assertTrue(failed['retry_safe'])
+        self.request.reset_mock()
+        operation = self.env['pos.revolut.payment.operation'].browse(failed['operation_id'])
+        for amount in (40, 0):
+            with self.subTest(amount=amount), rollback_fixture(self.env):
+                payment.amount = amount
+                with self.assertRaises(UserError):
+                    self.recover(100, remove=True)
+                self.assertEqual(self.recover(amount, remove=True)['recovery_status'], 'retired')
+                self.env.invalidate_all()
+                self.assertFalse(payment.exists())
+                self.assertEqual(operation.amount_minor, 10000)
+                self.assertTrue(operation.retry_safe)
+        self.request.assert_not_called()
+
     def test_verified_sale_with_extra_zero_tender_can_be_completed_after_retirement(self):
         from ..models.cart_authorization import _authority_mutation
 
