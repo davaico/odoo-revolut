@@ -69,7 +69,9 @@
                 <t t-elif="line.payment_method_id.use_payment_terminal === 'revolut' and !this.revolutCanRetry(line)">Check status</t>
                 <t t-else="">Retry</t>
             </button>
-            <button t-if="line.payment_method_id.use_payment_terminal === 'revolut' and this.revolutCanResume(line)" class="button revolut_check_status btn btn-secondary" t-on-click="() => this.props.sendPaymentRequest(line, { checkOnly: true })">Check status</button>
+            <button t-if="line.payment_method_id.use_payment_terminal === 'revolut' and
+                          (this.revolutCanResume(line) or (this.revolutCanRetry(line) and line.uiState.revolutStartRejected === 'preparation_failed'))"
+                    class="button revolut_check_status btn btn-secondary" t-on-click="() => this.props.sendPaymentRequest(line, { checkOnly: true })">Check status</button>
         </xpath>
         <xpath expr="//div[hasclass('send_force_done') and contains(@t-if, 'waitingCancel')]" position="attributes">
             <attribute name="t-if" add="line.payment_method_id.use_payment_terminal !== 'revolut'" separator=" and "/>

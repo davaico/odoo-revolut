@@ -218,7 +218,7 @@ function rejectedSteps(refund) {
                 }
             },
         },
-        ...(refund ? [checkStatusTwice(refund)] : []),
+        checkStatusTwice(refund),
         {
             content: "Correct the real cart without replacing the order or payment line",
             trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
@@ -259,7 +259,7 @@ for (const refund of [false, true]) {
                     }
                 },
             },
-            ...(refund ? [checkStatusTwice(refund)] : []),
+            checkStatusTwice(refund),
             {
                 content: "Repeated action clicks submit one corrected financial request",
                 trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
