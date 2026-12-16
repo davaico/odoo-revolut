@@ -539,9 +539,14 @@ export class RevolutPaymentState {
                             line.uiState.revolutStarted = error.revolutRecoveryRequired === true;
                             line.uiState.revolutUndispatched = error.revolutRecoveryRequired !== true;
                         }
-                        const outcome = error?.data?.name === "odoo.exceptions.AccessError"
-                            ? "register_access_denied" : error.revolutRecoveryRequired === true
-                                ? "recovery_required" : "authority_required";
+                        let outcome = "preparation_failed";
+                        if (error?.data?.name === "odoo.exceptions.AccessError") {
+                            outcome = "register_access_denied";
+                        } else if (error.revolutRecoveryRequired === true) {
+                            outcome = "recovery_required";
+                        } else if (["approval_required", "review_required", "stale"].includes(authorization?.status)) {
+                            outcome = "authority_required";
+                        }
                         line.uiState.revolutStartRejected = outcome;
                         line.uiState.revolutLocalOutcome = outcome;
                         line.uiState.revolutRejectionMessage = error?.data?.message || error.message;

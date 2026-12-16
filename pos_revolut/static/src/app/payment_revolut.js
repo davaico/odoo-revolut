@@ -331,10 +331,10 @@ export class PaymentRevolut extends PaymentInterface {
             ]);
             await this._refreshAuthorizedOrder(current);
             if (result.status === "approval_required") {
-                throw new Error(_t("A POS manager must open this saved order in their own Odoo session and approve its exact Revolut cart version. Then use Resume."));
+                return { ...result, message: _t("A POS manager must open this saved order in their own Odoo session and approve its exact Revolut cart version. Then use Resume.") };
             }
             if (result.status === "review_required" || result.status === "stale") {
-                throw new Error(_t("The server updated this cart's prices, taxes or version. Review the displayed cart and payment allocations, then use Resume."));
+                return { ...result, message: _t("The server updated this cart's prices, taxes or version. Review the displayed cart and payment allocations, then use Resume.") };
             }
             return result;
         } finally {
@@ -434,7 +434,7 @@ export class PaymentRevolut extends PaymentInterface {
             });
             return;
         }
-        if (["snapshot_invalid", "authority_required"].includes(state)) {
+        if (["snapshot_invalid", "authority_required", "preparation_failed"].includes(state)) {
             const message = line.uiState.revolutRejectionMessage;
             this.env.services.dialog.add(AlertDialog, {
                 title: _t("Revolut cart needs correction"),
@@ -442,7 +442,9 @@ export class PaymentRevolut extends PaymentInterface {
                     ...(typeof message === "string" ? [message] : []),
                     isRevolutRefund(line)
                         ? _t("No refund request was sent from this line. Correct the return, then use Resume, or remove this line. Check status only checks for an existing refund.")
-                        : _t("No payment request was sent from this line. Correct the cart, then use Resume, or remove this line. Check status only checks for an existing payment."),
+                        : state === "preparation_failed"
+                            ? _t("No new payment request was sent. Remove the Revolut line to change payment methods, or correct the cart and retry.")
+                            : _t("No payment request was sent from this line. Correct the cart, then use Resume, or remove this line. Check status only checks for an existing payment."),
                 ].join("\n\n"),
             });
             return;
@@ -472,8 +474,8 @@ export class PaymentRevolut extends PaymentInterface {
             terminal_check_failed: _t("The Revolut terminal connection check failed. No charge was sent. Check the connection before retrying."),
             declined: _t("The Revolut payment was declined. You can retry."),
             failed: _t("The Revolut payment failed. You can retry."),
-            cancelled: _t("The Revolut payment was cancelled. You can retry."),
-            processing: _t("The Revolut payment is processing and cannot be cancelled. Wait for its verified result."),
+            cancelled: _t("The Revolut payment was cancelled."),
+            processing: _t("The Revolut payment is processing and cannot be cancelled. Wait for its verified result. If Check status appears, use it to check the existing payment."),
             interrupted: _t("Communication with Revolut was interrupted. The payment may have succeeded. Choose Check status to check the existing payment without sending a new charge."),
             timed_out: _t("The 60-second Revolut waiting limit expired. The payment is unresolved. Choose Check status to check the existing payment without sending a new charge."),
             unresolved: _t("The Revolut result is unresolved. Do not charge again or use this terminal until the payment is reconciled. Use Check status to reconcile the existing payment."),
@@ -979,19 +981,28 @@ patch(PaymentScreen.prototype, {
         return super.updateSelectedPaymentline(...arguments);
     },
 
-    async sendPaymentCancel(line) {
+    async sendPaymentCancel(line, { remove = true } = {}) {
         if (!isRevolut(line)) {
             return super.sendPaymentCancel(...arguments);
         }
-        return line.payment_method_id.payment_terminal.paymentState.screenCancel(
-            this.currentOrder, line,
+        const order = this.currentOrder;
+        const refund = isRevolutRefund(line);
+        const removeCancelled = remove && !refund && !line.uiState.revolutSnapshot?.retry_safe;
+        const safe = await line.payment_method_id.payment_terminal.paymentState.screenCancel(
+            order, line,
             () => this.sendPaymentRequest(line),
             () => {
-                if (!isRevolutRefund(line)) {
+                if (!refund) {
                     this.pos.paymentTerminalInProgress = false;
                 }
             }
         );
+        if (safe && removeCancelled && line.uiState.revolutSnapshot?.state === "cancelled" &&
+            this.currentOrder === order && this.paymentLines.includes(line) &&
+            paymentActions(line).canDelete) {
+            await this.deletePaymentLine(line.uuid);
+        }
+        return safe;
     },
 
     async deletePaymentLine(uuid) {
@@ -1000,7 +1011,7 @@ patch(PaymentScreen.prototype, {
         const actions = paymentActions(line);
         if (!actions.canDelete || line?.uiState.revolutRecoveryRequired) {
             if (!(actions.shouldCancelBeforeDelete || line.uiState.revolutRecoveryRequired) ||
-                !await this.sendPaymentCancel(line)) {
+                !await this.sendPaymentCancel(line, { remove: false })) {
                 return;
             }
             if (line.uiState.revolutRecoveryRequired &&
@@ -1071,6 +1082,7 @@ patch(PaymentScreenPaymentLines.prototype, {
             discovery_cancelled: _t("No payment request sent"),
             snapshot_invalid: _t("Correct the cart — no payment request sent"),
             authority_required: _t("Review or approve the cart — no new payment request sent"),
+            preparation_failed: _t("Could not prepare the cart — no new payment request sent"),
             recovery_required: _t("Tender recovery changed — Check status before resuming"),
             unstarted_recovered: _t("No payment request sent — Resume or remove this line"),
             retired_recovered: _t("This payment line was removed — remove its local copy"),
