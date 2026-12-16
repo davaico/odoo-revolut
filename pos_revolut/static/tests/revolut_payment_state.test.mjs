@@ -2211,6 +2211,15 @@ test("explicit status recovery unlocks the original saved unstarted tender witho
     assert.equal(calls.some(({ method }) => method.includes("start")), false);
 });
 
+test("a locally zeroed saved tender can be removed but never resumed", async () => {
+    const { state, order, line } = savedUnstarted({ recoverPayment: async () => unstartedProof });
+    line.amount = 0;
+    await state.request(order, line, { checkOnly: true });
+    assert.equal(paymentActions(line).canDelete, true);
+    assert.equal(paymentActions(line).retrySafe, false);
+    assert.equal(paymentActions(line).canResume, false);
+});
+
 test("checking a saved zero tender allows removal without offering another charge", async () => {
     const { state, order, line, calls } = savedUnstarted({
         recoverPayment: async () => ({ ...unstartedProof, removal_only: true }),
