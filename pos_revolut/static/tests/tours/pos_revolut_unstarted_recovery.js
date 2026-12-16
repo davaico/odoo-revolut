@@ -323,3 +323,44 @@ registry.category("web_tour.tours").add("pos_revolut_stale_preparation_recovery"
         },
     ].flat(),
 });
+
+registry.category("web_tour.tours").add("pos_revolut_reopened_verified_zero_removal", {
+    steps: () => [
+        Chrome.startPoS(),
+        {
+            content: "Open the original saved draft and select its unused zero tender",
+            trigger: ".pos-content",
+            run() {
+                const { order } = savedTender(0);
+                const zero = order.payment_ids.find((line) => line.amount === 0);
+                const paid = order.payment_ids.find((line) => line.amount === 2);
+                if (!paid || paid.payment_status !== "done" || !paid.transaction_id ||
+                    paid.uiState.revolutSnapshot || order.payment_ids.length !== 2) {
+                    throw new Error("Expected a saved verified tender on a cold draft");
+                }
+                window.reopenedVerifiedSale = { order, paid, zero };
+                order.selectPaymentline(zero);
+            },
+        },
+        { trigger: ".payment-screen .send_payment_request:contains('Check status')", run: "click" },
+        { trigger: ".payment-screen .electronic_status:contains('Remove this line')" },
+        PaymentScreen.clickPaymentlineDelButton("Revolut", "0.00"),
+        {
+            content: "Wait for durable removal and select the original paid tender",
+            trigger: ".payment-screen",
+            async run() {
+                const { order, paid, zero } = window.reopenedVerifiedSale;
+                const state = zero.payment_method_id.payment_terminal.paymentState;
+                await state.owner(order, zero).removal;
+                if (order.payment_ids.length !== 1 || order.payment_ids[0] !== paid) {
+                    throw new Error("Expected only the original paid tender after removal");
+                }
+                order.selectPaymentline(paid);
+            },
+        },
+        { trigger: ".payment-screen .electronic_status:contains('Payment Successful')" },
+        PaymentScreen.clickValidate(),
+        ReceiptScreen.isShown(),
+        ReceiptScreen.paymentLineContains("Revolut", "2.00"),
+    ].flat(),
+});

@@ -14,7 +14,8 @@ import { PosPayment } from "@point_of_sale/app/models/pos_payment";
 import { PosOrder } from "@point_of_sale/app/models/pos_order";
 import { PaymentInterface } from "@point_of_sale/app/utils/payment/payment_interface";
 import {
-    RevolutPaymentState, canCompleteRevolutTender, isRevolut, isRevolutRefund, isSubmittedRefund, orderActions,
+    RevolutPaymentState, canCompleteRevolutTender, isRevolut, isRevolutRefund, isSubmittedRefund,
+    needsSavedSaleRecovery, orderActions,
     paymentActions, paymentOutcome, paymentResponseSuccessful, restorePaymentLine,
 } from "./revolut_payment_state";
 
@@ -773,13 +774,22 @@ patch(PaymentScreen.prototype, {
                 }
             }
         }
+        for (const line of order.payment_ids.filter(needsSavedSaleRecovery)) {
+            await line.payment_method_id.payment_terminal.paymentState.restoreSavedSale(order, line);
+            if (this.currentOrder !== order || order.state !== "draft" || !order.payment_ids.includes(line)) {
+                return false;
+            }
+        }
         if (orderActions(this.currentOrder).blocksCheckout) {
-            const removalOnly = this.currentOrder.payment_ids.some((line) => paymentActions(line).removalOnly);
+            const removalOnly = order.payment_ids.some((line) => paymentActions(line).removalOnly);
+            const savedSale = order.payment_ids.some(needsSavedSaleRecovery);
             this.dialog.add(AlertDialog, {
                 title: removalOnly ? _t("Revolut payment") : _t("Revolut reconciliation required"),
                 body: removalOnly
                     ? _t("Remove the unused Revolut line with ×, then validate the order.")
-                    : _t("This order has an unresolved Revolut payment. Check its status before completing checkout."),
+                    : savedSale
+                        ? _t("Odoo could not confirm the saved Revolut payment. Reconnect and validate again, or ask a manager to review the original payment.")
+                        : _t("This order has an unresolved Revolut payment. Check its status before completing checkout."),
             });
             return false;
         }
