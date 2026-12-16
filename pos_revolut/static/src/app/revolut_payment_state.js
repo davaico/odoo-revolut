@@ -703,7 +703,8 @@ export class RevolutPaymentState {
             line.uiState.revolutRecoveryRevision = proof.recovery_revision;
             line.uiState.revolutStarted = false;
             line.uiState.revolutUndispatched = true;
-            line.uiState.revolutStartRejected = proof.removal_only === true
+            line.uiState.revolutStartRejected = proof.removal_only === true ||
+                (proof.recovery_status === "unstarted" && line.amount === 0)
                 ? "removal_only" : `${proof.recovery_status}_recovered`;
             line.uiState.revolutLocalOutcome = line.uiState.revolutStartRejected;
         }

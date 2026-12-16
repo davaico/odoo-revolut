@@ -172,11 +172,11 @@ export class PaymentRevolut extends PaymentInterface {
                 preparePayment: (order, line) => this._preparePayment(order, line),
                 recoverPayment: async (order, line) => {
                     const savedAmount = await this._savedTenderAmount(order, line);
-                    // A saved zero is recoverable only for removal. Positive
+                    // A zero on either side permits removal only. Positive
                     // recovery still requires an exact match to the local amount.
                     const result = await this.pos.data.call("pos.order", "revolut_recover_unstarted_payment", [
                         order.id, order.uuid, line.uuid, this.payment_method_id.id,
-                        savedAmount === 0 ? savedAmount : line.amount, this.pos.currency.id,
+                        savedAmount === 0 || line.amount === 0 ? savedAmount : line.amount, this.pos.currency.id,
                     ]);
                     if (Number.isSafeInteger(result?.recovery_revision)) {
                         order.uiState.revolutRecoveryRevision = result.recovery_revision;
@@ -773,9 +773,12 @@ patch(PaymentScreen.prototype, {
             }
         }
         if (orderActions(this.currentOrder).blocksCheckout) {
+            const removalOnly = this.currentOrder.payment_ids.some((line) => line.uiState?.revolutStartRejected === "removal_only");
             this.dialog.add(AlertDialog, {
-                title: _t("Revolut reconciliation required"),
-                body: _t("This order has an unresolved Revolut payment. Check its status before completing checkout."),
+                title: removalOnly ? _t("Revolut payment") : _t("Revolut reconciliation required"),
+                body: removalOnly
+                    ? _t("Remove the unused Revolut line with ×, then validate the order.")
+                    : _t("This order has an unresolved Revolut payment. Check its status before completing checkout."),
             });
             return false;
         }
