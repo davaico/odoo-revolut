@@ -578,10 +578,17 @@ registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
             trigger: ".modal:contains('The Revolut payment was cancelled')",
         },
         Dialog.confirm(),
+        PaymentScreen.emptyPaymentlines("12.34"),
         {
-            content: "Cancelled payment remains unpaid and can be retried",
-            trigger: ".payment-screen .send_payment_request",
+            content: "The original cart can be edited after the cancelled tender is removed",
+            trigger: ".payment-screen",
+            async run() {
+                const order = window.posmodel.get_order();
+                order.lines[0].set_quantity(2);
+                await window.posmodel.syncAllOrders({ orders: [order], force: true, throw: true });
+            },
         },
+        PaymentScreen.emptyPaymentlines("24.68"),
     ].flat(),
 });
 
@@ -708,8 +715,7 @@ registry.category("web_tour.tours").add("pos_revolut_interrupted", {
 registry.category("web_tour.tours").add("pos_revolut_timed_out", {
     steps: () => {
         let originalNow;
-        return [
-            ...revolutCheckoutSteps(),
+        const waitForTimeout = (message) => [
             {
                 content: "Advance the browser clock beyond the 60-second foreground limit",
                 trigger: ".payment-screen .electronic_status:contains('Waiting for card')",
@@ -731,13 +737,19 @@ registry.category("web_tour.tours").add("pos_revolut_timed_out", {
                 },
             },
             {
-                trigger: ".modal:contains('60-second Revolut waiting limit expired')",
+                trigger: `.modal:contains('${message}')`,
                 run() {
                     Date.now = originalNow;
                 },
             },
             Dialog.confirm(),
             { trigger: ".payment-screen .electronic_status:contains('Waiting limit expired')" },
+        ];
+        return [
+            ...revolutCheckoutSteps(),
+            ...waitForTimeout("60-second Revolut waiting limit expired"),
+            { trigger: ".payment-screen .send_payment_request:contains('Check status')", run: "click" },
+            ...waitForTimeout("ask a manager to open Revolut Reconciliation"),
             { trigger: ".payment-screen .send_payment_request:contains('Check status')" },
             PaymentScreen.clickNumpad("9"),
             PaymentScreen.selectedPaymentlineHas("Revolut", "12.34"),

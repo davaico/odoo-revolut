@@ -28,9 +28,13 @@ def _payment_proof(payment):
     }
 
 
-def _order_identity(order):
+def _order_ownership(order):
     return (order.uuid, order.session_id.id, order.config_id.id,
-            order.company_id.id, order.currency_id.id, order.currency_rate, order.is_refund)
+            order.company_id.id, order.currency_id.id, order.currency_rate)
+
+
+def _order_identity(order):
+    return (*_order_ownership(order), order.is_refund)
 
 
 def _line_contents(line):
@@ -73,7 +77,7 @@ class _RevolutMutation:
             if order._revolut_has_exposure():
                 self.identities[order.id] = _order_identity(order)
             if order.revolut_recovered_tenders or order.payment_ids.filtered(lambda payment: payment._revolut_retains_sale_identity()):
-                self.recovery_identities[order.id] = _order_identity(order)
+                self.recovery_identities[order.id] = (_order_ownership(order), order.is_refund)
             if order.state in {"paid", "done", "invoiced"} and order._revolut_return_source():
                 self.identities[order.id] = _order_identity(order)
                 self.settled_returns[order.id] = order._revolut_order_values()["lines"]
@@ -95,10 +99,24 @@ class _RevolutMutation:
                 order._revolut_order_values()["lines"] != self.settled_returns[order_id]
             ):
                 raise UserError(_("Completed Revolut return contents cannot be changed."))
-        for order_id, identity in self.recovery_identities.items():
+        for order_id, (ownership, was_refund) in self.recovery_identities.items():
             order = self.env['pos.order'].browse(order_id).exists()
-            if not order or _order_identity(order) != identity:
+            if not order or _order_ownership(order) != ownership:
                 raise UserError(_("Keep the original Revolut checkout ownership and currency."))
+            if order.is_refund != was_refund:
+                # Retired, uncharged tenders keep their audit history when the
+                # cashier reuses the saved draft to complete a native return.
+                tenders = order.revolut_recovered_tenders or {}
+                if (
+                    not order.is_refund
+                    or order_id not in self.unsettled_order_ids
+                    or not tenders
+                    or any(tender["state"] != "retired" for tender in tenders.values())
+                    or any(payment.payment_method_id.use_payment_terminal == "revolut"
+                           for payment in order.payment_ids)
+                    or order._revolut_has_exposure()
+                ):
+                    raise UserError(_("Keep the original Revolut checkout ownership and currency."))
         for payment_id, proof in self.payment_proofs.items():
             payment = self.env["pos.payment"].browse(payment_id).exists()
             if not payment or _payment_proof(payment) != proof:
@@ -273,7 +291,7 @@ class PosPayment(models.Model):
                     payment.payment_method_id.use_payment_terminal == 'revolut' and not order.is_refund and not order._revolut_return_source())
                 if not tracked:
                     continue
-                order._revolut_check_prepare_identity(order.uuid)
+                order._revolut_check_draft_identity(order.uuid)
                 # Proven terminal-safe history keeps the established cashier
                 # cancellation/removal flow. It is retained, rather than
                 # reclassified as a no-operation preparation failure.
@@ -577,6 +595,9 @@ class PosOrder(models.Model):
         by_uuid = {values['uuid']:identifier for identifier,values in lines.items()}
         new_key = -1
         for command in commands:
+            # Native POS omits the unused third value in removal commands.
+            if isinstance(command, (list, tuple)) and len(command) == 2 and command[0] in (2, 3):
+                command = (*command, 0)
             if not isinstance(command,(list,tuple)) or len(command) != 3:
                 raise UserError(_('The POS line commands are invalid.'))
             kind,identifier,values = command
@@ -682,15 +703,14 @@ class PosOrder(models.Model):
         for operation in operations:
             latest_by_line[operation.payment_line_uuid] = operation
         latest = operation_model.browse([item.id for item in latest_by_line.values()])
-        if order.get("is_refund") and latest.filtered(
-            lambda operation: not operation.retry_safe or operation.state == "verified"
-        ):
+        exposed = latest.filtered(lambda operation: not operation.retry_safe or operation.state == "verified")
+        if order.get("is_refund") and exposed:
             raise UserError(_("A Revolut charge cannot settle a refund document."))
         verified = operation_model.browse()
-        current_snapshot = operation_model._normalize_financial_snapshot(order, native_order=True)
-        for operation in latest:
-            if operation.retry_safe and operation.state != "verified":
-                continue
+        # A cancelled attempt leaves history, but no cart to compare.
+        if exposed:
+            current_snapshot = operation_model._normalize_financial_snapshot(order, native_order=True)
+        for operation in exposed:
             if operation.pos_order_id and operation.pos_order_id != existing_order:
                 raise UserError(_("This Revolut payment already belongs to another POS order."))
             if not operation.financial_snapshot:

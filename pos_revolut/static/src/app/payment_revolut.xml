@@ -77,12 +77,13 @@
             </div>
         </xpath>
         <xpath expr="//t[@t-elif=&quot;line.payment_status == 'retry'&quot;]/div[hasclass('send_payment_request')]" position="replace">
-            <button type="button" class="button send_payment_request btn btn-primary highlight" title="Send Payment Request" t-on-click="() => this.props.sendPaymentRequest(line, { checkOnly: line.payment_method_id.use_payment_terminal === 'revolut' and !this.revolutCanRetry(line) })">
-                <t t-if="line.payment_method_id.use_payment_terminal === 'revolut' and this.revolutCanResume(line)">Resume</t>
-                <t t-elif="line.payment_method_id.use_payment_terminal === 'revolut' and !this.revolutCanRetry(line)">Check status</t>
+            <t t-set="actions" t-value="this.revolutActions(line)"/>
+            <button t-if="!actions.removalOnly" type="button" class="button send_payment_request btn btn-primary highlight" title="Send Payment Request" t-on-click="() => this.props.sendPaymentRequest(line, { checkOnly: line.payment_method_id.use_payment_terminal === 'revolut' and !actions.retrySafe })">
+                <t t-if="actions.canResume">Resume</t>
+                <t t-elif="line.payment_method_id.use_payment_terminal === 'revolut' and !actions.retrySafe">Check status</t>
                 <t t-else="">Retry</t>
             </button>
-            <button t-if="line.payment_method_id.use_payment_terminal === 'revolut' and this.revolutCanResume(line)" class="button revolut_check_status btn btn-secondary" t-on-click="() => this.props.sendPaymentRequest(line, { checkOnly: true })">Check status</button>
+            <button t-if="actions.canResume" class="button revolut_check_status btn btn-secondary" t-on-click="() => this.props.sendPaymentRequest(line, { checkOnly: true })">Check status</button>
         </xpath>
         <xpath expr="//div[@t-if=&quot;line.payment_status == 'waitingCancel'&quot;]" position="attributes">
             <attribute name="t-if">line.payment_status == 'waitingCancel' and line.payment_method_id.use_payment_terminal !== 'revolut'</attribute>

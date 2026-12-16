@@ -59,12 +59,8 @@ for (const variant of ["synced", "local", "minimal", "offline", "lost_response",
             ProductScreen.addOrderline("Desk Pad"),
             ProductScreen.clickPayButton(),
             PaymentScreen.clickPaymentMethod("Revolut"),
-            { trigger: ".payment-screen .electronic_status:contains('Waiting for card')" },
-            { trigger: ".payment-screen .send_payment_cancel", run: "click" },
-            { trigger: ".modal:contains('The Revolut payment was cancelled')" },
-            Dialog.confirm(),
             {
-                trigger: ".payment-screen .send_payment_request:contains('Retry')",
+                trigger: ".payment-screen .electronic_status:contains('Waiting for card')",
                 run() {
                     sessionStorage.setItem("ticket68Cancelled", JSON.stringify(tenderSnapshot()));
                     if (["offline", "lost_response"].includes(variant)) {
@@ -85,13 +81,13 @@ for (const variant of ["synced", "local", "minimal", "offline", "lost_response",
                     }
                 },
             },
-            PaymentScreen.clickPaymentlineDelButton("Revolut", "12.34"),
+            { trigger: ".payment-screen .send_payment_cancel", run: "click" },
+            { trigger: ".modal:contains('The Revolut payment was cancelled')" },
+            Dialog.confirm(),
             ...(["offline", "lost_response"].includes(variant) ? [
-                { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-                Dialog.confirm(),
                 {
                     content: "An unconfirmed removal retains the original tender for explicit recovery",
-                    trigger: ".payment-screen .send_payment_request:contains('Retry')",
+                    trigger: ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')",
                     run() {
                         const expected = JSON.parse(sessionStorage.getItem("ticket68Cancelled"));
                         const actual = tenderSnapshot();

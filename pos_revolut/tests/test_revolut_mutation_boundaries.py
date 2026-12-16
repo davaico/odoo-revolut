@@ -317,6 +317,81 @@ class TestRevolutMutationBoundaries(TestPointOfSaleCommon):
         self.assertEqual(order.payment_ids.payment_method_id, self.cash_payment_method)
         self.assertFalse(legacy_order.uuid)
 
+    def test_native_cash_return_can_replace_saved_lines_after_tender_removal(self):
+        for removal in (Command.DELETE, Command.UNLINK):
+            with self.subTest(removal=removal):
+                tender_uuid = str(uuid4())
+                draft = self._order_payload(str(uuid4()), tender_uuid)
+                draft.update(state="draft", user_id=self.cashier.id)
+                draft["payment_ids"][0][2].update(payment_status="waiting", transaction_id=False)
+                order = self.env["pos.order"].browse(self._rpc("pos.order", "create", [draft]))
+                sale_line = order.lines
+                self._rpc("pos.payment", "unlink", [order.payment_ids.ids])
+
+                cash_return = self._order_payload(order.uuid, str(uuid4()), payment_method=self.cash_payment_method)
+                cash_return.update(state="paid", is_refund=True, amount_total=-12.34, amount_paid=-12.34,
+                                   user_id=self.cashier.id)
+                return_line = cash_return["lines"][0][2]
+                return_line.update(qty=-1, price_subtotal=-12.34, price_subtotal_incl=-12.34)
+                cash_return["lines"].append([removal, sale_line.id])
+                cash_return["payment_ids"][0][2].update(amount=-12.34, transaction_id=False)
+
+                self._rpc("pos.order", "sync_from_ui", [[cash_return]])
+
+                self.assertEqual(order.state, "paid")
+                self.assertTrue(order.is_refund)
+                self.assertEqual(order.lines.uuid, return_line["uuid"])
+                self.assertEqual(order.lines.qty, -1)
+                self.assertEqual(order.payment_ids.payment_method_id, self.cash_payment_method)
+                self.assertEqual(order.payment_ids.amount, -12.34)
+                self.assertEqual(order.revolut_recovered_tenders[tender_uuid]["state"], "retired")
+
+    def test_cancelled_sale_can_sync_product_deletions_before_cash_return(self):
+        for removal in (Command.DELETE, Command.UNLINK):
+            with self.subTest(removal=removal):
+                draft = deepcopy(self.payload)
+                draft["uuid"] = str(uuid4())
+                draft["lines"][0][2]["uuid"] = str(uuid4())
+                tender_uuid = str(uuid4())
+                draft["payment_ids"][0][2].update(uuid=tender_uuid, payment_status="waiting", transaction_id=False)
+                order = self.env["pos.order"].browse(self._rpc("pos.order", "create", [draft]))
+                operation = self._operation(order.uuid, tender_uuid, state="cancelled", retry_safe=True,
+                                            revolut_payment_id=False, blocking_order_key=False, pos_order_id=order.id)
+                self._rpc("pos.payment", "unlink", [order.payment_ids.ids])
+                self.assertEqual(order.revolut_recovered_tenders[tender_uuid]["state"], "retired")
+
+                empty = dict(self.payload, uuid=order.uuid, payment_ids=[], amount_total=0, amount_paid=0,
+                             lines=[[removal, order.lines.id]])
+                self._rpc("pos.order", "sync_from_ui", [[empty]])
+                self.assertFalse(order.lines)
+                self.assertEqual(order.state, "draft")
+
+                cash = self._order_payload(order.uuid, str(uuid4()), payment_method=self.cash_payment_method)
+                cash.update(state="paid", user_id=self.cashier.id, is_refund=True,
+                            amount_total=-12.34, amount_paid=-12.34)
+                cash["lines"][0][2].update(qty=-1, price_subtotal=-12.34, price_subtotal_incl=-12.34)
+                cash["payment_ids"][0][2].update(amount=-12.34, transaction_id=False)
+                self._rpc("pos.order", "sync_from_ui", [[cash]])
+                self.assertEqual(order.state, "paid")
+                self.assertEqual(order.payment_ids.payment_method_id, self.cash_payment_method)
+                self.assertEqual(order.payment_ids.amount, -12.34)
+                self.assertEqual(operation.state, "cancelled")
+
+    def test_native_short_line_removal_cannot_turn_an_exposed_sale_into_a_return(self):
+        for state in ("pending", "verified"):
+            with self.subTest(state=state):
+                order, operation = self._draft_with_operation(state=state)
+                sale_line = order.lines
+                payload = dict(self.payload, uuid=order.uuid, state="paid", is_refund=True,
+                               lines=[[Command.DELETE, sale_line.id]], payment_ids=[])
+
+                with TestCase.assertRaisesRegex(self, UserError, "A Revolut charge cannot settle a refund document"):
+                    self._rpc("pos.order", "sync_from_ui", [[payload]])
+
+                self.assertEqual(order.state, "draft")
+                self.assertEqual(order.lines, sale_line)
+                self.assertEqual(operation.state, state)
+
     def test_missing_pending_failed_and_mismatched_evidence_cannot_be_created_done(self):
         for mismatch in ("pending", "failed", "amount", "currency", "company", "cart"):
             with self.subTest(mismatch=mismatch):
