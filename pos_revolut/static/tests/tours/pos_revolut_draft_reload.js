@@ -52,7 +52,8 @@ function assertAllocation() {
     };
 }
 
-for (const variant of ["synced", "local", "minimal", "offline", "lost_response", "zero_before_remove"]) {
+for (const variant of ["synced", "local", "minimal", "offline", "lost_response", "access_denied", "zero_before_remove"]) {
+    const retryRemoval = ["offline", "lost_response", "access_denied"].includes(variant);
     registry.category("web_tour.tours").add(`pos_revolut_cancelled_unsent_reload_${variant}`, {
         steps: () => [
             Chrome.startPoS(),
@@ -63,13 +64,16 @@ for (const variant of ["synced", "local", "minimal", "offline", "lost_response",
                 trigger: ".payment-screen .electronic_status:contains('Waiting for card')",
                 run() {
                     sessionStorage.setItem("ticket68Cancelled", JSON.stringify(tenderSnapshot()));
-                    if (["offline", "lost_response"].includes(variant)) {
+                    if (retryRemoval) {
                         const pos = window.posmodel;
                         const call = pos.data.call.bind(pos.data);
                         let failRemoval = true;
                         pos.data.call = async (model, method, ...args) => {
                             if (failRemoval && model === "pos.order" && method === "revolut_remove_unstarted_payment") {
                                 failRemoval = false;
+                                if (variant === "access_denied") {
+                                    throw { data: { name: "odoo.exceptions.AccessError" } };
+                                }
                                 if (variant === "offline") {
                                     throw new Error("Disposable removal transport is offline");
                                 }
@@ -84,10 +88,12 @@ for (const variant of ["synced", "local", "minimal", "offline", "lost_response",
             { trigger: ".payment-screen .send_payment_cancel", run: "click" },
             { trigger: ".modal:contains('The Revolut payment was cancelled')" },
             Dialog.confirm(),
-            ...(["offline", "lost_response"].includes(variant) ? [
+            ...(retryRemoval ? [
                 {
                     content: "An unconfirmed removal retains the original tender for explicit recovery",
-                    trigger: ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')",
+                    trigger: variant === "access_denied"
+                        ? ".payment-screen .electronic_status:contains('Register access required')"
+                        : ".payment-screen .electronic_status:contains('Payment cancelled. Remove this line')",
                     run() {
                         const expected = JSON.parse(sessionStorage.getItem("ticket68Cancelled"));
                         const actual = tenderSnapshot();
