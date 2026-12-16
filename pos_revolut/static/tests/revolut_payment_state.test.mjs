@@ -2467,6 +2467,35 @@ test("losing the removal response after cancellation keeps only safe removal ava
     assert.deepEqual(calls, []);
 });
 
+test("a refused removal explains the problem on the cancelled line without enabling a charge", async () => {
+    let refusal;
+    const { state, order, line, errors, calls } = savedUnstarted({
+        removeRecoveredPayment: async () => {
+            if (refusal) {
+                throw { data: { name: refusal } };
+            }
+            return { ...unstartedProof, recovery_status: "retired" };
+        },
+    });
+    state.remember(line, { operation_id: 46, state: "cancelled", retry_safe: true });
+    for (const [name, outcome] of [
+        ["odoo.exceptions.AccessError", "register_access_denied"],
+        ["odoo.exceptions.UserError", "removal_blocked"],
+    ]) {
+        refusal = name;
+        assert.equal(await state.removeRecoveredPayment(order, line), false);
+        assert.equal(paymentOutcome(line), outcome);
+        assert.equal(paymentActions(line).removalOnly, true);
+        assert.equal(paymentActions(line).canDelete, true);
+        assert.equal(orderActions(order).blocksCheckout, true);
+    }
+    assert.deepEqual(errors, []);
+    assert.equal(await state.request(order, line), false);
+    refusal = false;
+    assert.equal(await state.removeRecoveredPayment(order, line), true);
+    assert.deepEqual(calls, []);
+});
+
 test("native removal consumes durable retired authority before releasing the local tender", async () => {
     const retirement = deferred();
     let removals = 0;

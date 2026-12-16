@@ -1091,6 +1091,7 @@ patch(PaymentScreenPaymentLines.prototype, {
             authority_required: _t("Review or approve the cart — no new payment request sent"),
             preparation_failed: _t("Could not prepare the cart — no new payment request sent"),
             recovery_required: _t("Tender recovery changed — Check status before resuming"),
+            removal_blocked: _t("Payment cancelled. Ask a manager to check this order."),
             removal_only: line.uiState.revolutSnapshot?.state === "cancelled"
                 ? _t("Payment cancelled. Remove this line with ×.")
                 : _t("No payment was sent. Remove this line with ×."),

@@ -995,6 +995,9 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_cancelled_payment_removal_offline_keeps_original_tender(self):
         self._run_pending_cancellation("pos_revolut_cancelled_unsent_reload_offline")
 
+    def test_cancelled_payment_removal_explains_revoked_access(self):
+        self._run_pending_cancellation("pos_revolut_cancelled_unsent_reload_access_denied")
+
     def test_cancelled_payment_removal_lost_response_is_retryable(self):
         self._run_pending_cancellation("pos_revolut_cancelled_unsent_reload_lost_response")
 
