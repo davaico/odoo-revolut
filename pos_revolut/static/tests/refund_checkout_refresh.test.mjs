@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { canCompleteRevolutTender, isSubmittedRefund, isRevolutRefund, paymentActions, orderActions } from "../src/app/revolut_payment_state.js";
+import {
+    canCompleteRevolutTender, isSubmittedRefund, isRevolutRefund,
+    needsSavedSaleRecovery, paymentActions, orderActions,
+} from "../src/app/revolut_payment_state.js";
 
 const source = readFileSync(new URL("../src/app/payment_revolut.js", import.meta.url), "utf8");
 const method = source.split("patch(PaymentScreen.prototype, {")[1]
     .split("    async sendPaymentRequest(")[0].trim().replace(/,$/, "");
 assert.match(method, /^async validateOrder\(\)/);
-const createPatch = new Function("canCompleteRevolutTender", "isSubmittedRefund", "isRevolutRefund", "paymentActions", "orderActions",
+const createPatch = new Function("canCompleteRevolutTender", "isSubmittedRefund", "isRevolutRefund",
+    "needsSavedSaleRecovery", "paymentActions", "orderActions",
     "restoreRefundOriginals", "AlertDialog", "_t", `return { ${method} };`);
 
 function fixture(count = 1) {
@@ -43,7 +47,8 @@ function fixture(count = 1) {
         };
         order.payment_ids.push(line);
     }
-    const patch = createPatch(canCompleteRevolutTender, isSubmittedRefund, isRevolutRefund, paymentActions, orderActions,
+    const patch = createPatch(canCompleteRevolutTender, isSubmittedRefund, isRevolutRefund,
+        needsSavedSaleRecovery, paymentActions, orderActions,
         async () => { events.push("originals"); await hooks.originals(); }, class {}, (value) => value);
     Object.setPrototypeOf(patch, { validateOrder() { events.push("validate"); return true; } });
     return { order, screen, events, hooks, validate: () => patch.validateOrder.call(screen) };
