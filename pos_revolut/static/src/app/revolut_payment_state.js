@@ -773,7 +773,13 @@ export class RevolutPaymentState {
                 if (isConfirmedCancellation(line)) {
                     // Cancellation is final even if Odoo did not confirm removal.
                     line.uiState.revolutStartRejected = "removal_only";
-                    line.uiState.revolutLocalOutcome = "removal_only";
+                    // Explain a server refusal inline. A lost response can be retried with ×.
+                    const reason = error?.data?.name;
+                    if (reason === "odoo.exceptions.AccessError") {
+                        line.uiState.revolutLocalOutcome = "register_access_denied";
+                    } else {
+                        line.uiState.revolutLocalOutcome = reason ? "removal_blocked" : "removal_only";
+                    }
                     return false;
                 }
                 this.showError(line, error instanceof ForegroundTimeout ? "timed_out" : "interrupted");

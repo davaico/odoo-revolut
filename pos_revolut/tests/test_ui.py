@@ -611,6 +611,9 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_pending_cancellation_preserves_unpaid_order(self):
         self._run_pending_cancellation("pos_revolut_pending_cancel")
 
+    def test_cancelled_payment_removal_explains_revoked_access(self):
+        self._run_pending_cancellation("pos_revolut_cancel_access_denied")
+
     def test_cancelled_payment_removal_lost_response_is_retryable(self):
         self._run_pending_cancellation("pos_revolut_cancel_lost_removal")
 
