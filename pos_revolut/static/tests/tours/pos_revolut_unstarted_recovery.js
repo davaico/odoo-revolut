@@ -6,12 +6,12 @@ import * as ReceiptScreen from "@point_of_sale/../tests/pos/tours/utils/receipt_
 import { registry } from "@web/core/registry";
 import { refresh } from "@point_of_sale/../tests/generic_helpers/utils";
 
-function savedTender() {
+function savedTender(amount = 12.34) {
     const pos = window.posmodel;
     const candidates = pos.models["pos.order"].filter((order) => order.state === "draft" &&
         Number.isInteger(order.id) && order.payment_ids.some((line) =>
             line.payment_method_id.use_payment_terminal === "revolut" &&
-            Number.isInteger(line.id) && line.amount === 12.34 && !line.transaction_id && !line.payment_ref_no));
+            Number.isInteger(line.id) && line.amount === amount && !line.transaction_id && !line.payment_ref_no));
     if (candidates.length !== 1) {
         throw new Error("Expected the one original saved unstarted Revolut sale");
     }
@@ -33,7 +33,7 @@ registry.category("web_tour.tours").add("pos_revolut_unstarted_prepare_failure",
         Dialog.confirm(),
         {
             content: "Keep the exact saved waiting tender without local failure evidence",
-            trigger: ".payment-screen .send_payment_request:contains('Resume')",
+            trigger: ".payment-screen .send_payment_request:contains('Retry')",
             run() {
                 const pos = window.posmodel;
                 const order = pos.getOrder();
@@ -52,7 +52,8 @@ registry.category("web_tour.tours").add("pos_revolut_unstarted_prepare_failure",
     ].flat(),
 });
 
-for (const action of ["resume", "cash_removal", "offline_resume", "lost_removal_cash"]) {
+for (const action of ["resume", "zero_removal", "cash_removal", "offline_resume", "lost_removal_cash"]) {
+    const amount = action === "zero_removal" ? 0 : 12.34;
     registry.category("web_tour.tours").add(`pos_revolut_unstarted_${action}`, {
         steps: () => [
             Chrome.startPoS(),
@@ -60,7 +61,7 @@ for (const action of ["resume", "cash_removal", "offline_resume", "lost_removal_
                 content: "Reload the original saved tender after its ephemeral preparation evidence is lost",
                 trigger: ".pos-content",
                 run() {
-                    const { line } = savedTender();
+                    const { line } = savedTender(amount);
                     line.uiState = {};
                     line.setPaymentStatus("waiting");
                 },
@@ -70,7 +71,7 @@ for (const action of ["resume", "cash_removal", "offline_resume", "lost_removal_
                 content: "A fresh native browser recovers the original waiting sale from saved draft data",
                 trigger: ".pos-content",
                 run() {
-                    const { pos, order, line } = savedTender();
+                    const { pos, order, line } = savedTender(amount);
                     window.revolutUnstartedIdentity = { orderUuid: order.uuid, lineUuid: line.uuid,
                         orderId: order.id, lineId: line.id, financialCalls: [] };
                     if (line.getPaymentStatus() !== "retry" || line.uiState.revolutSnapshot ||
@@ -155,7 +156,7 @@ for (const action of ["resume", "cash_removal", "offline_resume", "lost_removal_
                     },
                 },
             ] : []),
-            ...(!["cash_removal", "lost_removal_cash"].includes(action) ? [
+            ...(!["cash_removal", "lost_removal_cash", "zero_removal"].includes(action) ? [
                 { trigger: ".payment-screen .send_payment_request:contains('Check status')", run: "click" },
                 {
                     content: "Recovery exposes Resume without dispatch or replacing the tender",
@@ -189,7 +190,11 @@ for (const action of ["resume", "cash_removal", "offline_resume", "lost_removal_
                     },
                 },
             ] : [
-                PaymentScreen.clickPaymentlineDelButton("Revolut", "12.34"),
+                ...(action === "zero_removal" ? [
+                    { trigger: ".payment-screen .send_payment_request:contains('Check status')", run: "click" },
+                    { trigger: ".payment-screen .electronic_status:contains('Remove this line')" },
+                ] : []),
+                PaymentScreen.clickPaymentlineDelButton("Revolut", amount.toFixed(2)),
                 PaymentScreen.emptyPaymentlines("12.34"),
                 {
                     trigger: ".payment-screen",

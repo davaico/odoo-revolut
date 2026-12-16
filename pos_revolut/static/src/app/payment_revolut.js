@@ -824,8 +824,8 @@ patch(PaymentScreen.prototype, {
             }
         );
         if (safe && removeCancelled && line.uiState.revolutSnapshot?.state === "cancelled" &&
-            this.currentOrder === order && this.paymentLines.includes(line) &&
-            paymentActions(line).canDelete) {
+            this.currentOrder === order && this.paymentLines.some((payment) =>
+                payment.uuid === line.uuid && paymentActions(payment).canDelete)) {
             await this.deletePaymentLine(line.uuid);
         }
         return safe;

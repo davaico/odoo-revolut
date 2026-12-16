@@ -1026,7 +1026,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_cancel_payment_while_canonical_refresh_is_pending(self):
         self._run_cancelled_payment_preparation("refresh")
 
-    def _run_unstarted_tender_reload(self, *, resume, offline=False, lost_removal=False):
+    def _run_unstarted_tender_reload(self, *, resume, offline=False, lost_removal=False, zero=False):
         revolut_method = self._configure_revolut_checkout()
         session = self.main_pos_config.current_session_id
         tip = self.main_pos_config.tip_product_id
@@ -1094,6 +1094,9 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             tour = "pos_revolut_unstarted_cash_removal"
             if resume:
                 tour = "pos_revolut_unstarted_offline_resume" if offline else "pos_revolut_unstarted_resume"
+            elif zero:
+                tender.amount = 0
+                tour = "pos_revolut_unstarted_zero_removal"
             elif lost_removal:
                 tour = "pos_revolut_unstarted_lost_removal_cash"
             self.start_pos_tour(tour)
@@ -1129,6 +1132,9 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
 
     def test_missing_tip_preparation_reload_resumes_original_tender_once(self):
         self._run_unstarted_tender_reload(resume=True)
+
+    def test_saved_zero_tender_can_be_checked_and_removed_for_cash(self):
+        self._run_unstarted_tender_reload(resume=False, zero=True)
 
     def test_missing_tip_preparation_reload_removes_original_tender_for_cash(self):
         self._run_unstarted_tender_reload(resume=False)
