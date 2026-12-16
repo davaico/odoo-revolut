@@ -360,6 +360,33 @@ class TestRevolutMutationBoundaries(CommonPosTest):
                 self.assertEqual(order.payment_ids.amount, -12.34)
                 self.assertEqual(operation.state, "cancelled")
 
+    def test_retired_tender_allows_saved_draft_return_to_become_a_cash_sale(self):
+        tender = self.payload["payment_ids"][0][2]
+        tender.update(payment_status="waiting", transaction_id=False)
+        order = self.env["pos.order"].browse(self._rpc("pos.order", "create", [self.payload]))
+        self._rpc("pos.payment", "unlink", [order.payment_ids.ids])
+
+        draft = dict(self.payload, is_refund=True, amount_total=-12.34, amount_paid=0, payment_ids=[],
+                     lines=[Command.update(order.lines.id, {
+                         "qty": -1, "price_subtotal": -12.34, "price_subtotal_incl": -12.34,
+                     })])
+        self._rpc("pos.order", "sync_from_ui", [[draft]])
+        self.assertTrue(order.is_refund)
+        self.assertEqual(order.state, "draft")
+
+        sale = self._order_payload(order.uuid, str(uuid4()), payment_method=self.cash_payment_method)
+        sale.update(state="paid", is_refund=False, user_id=self.cashier.id)
+        sale["lines"].append([Command.DELETE, order.lines.id])
+        sale["payment_ids"][0][2]["transaction_id"] = False
+        self._rpc("pos.order", "sync_from_ui", [[sale]])
+        self.assertFalse(order.is_refund)
+        self.assertEqual(order.state, "paid")
+        self.assertEqual(order.payment_ids.payment_method_id, self.cash_payment_method)
+        self.assertEqual(order.revolut_recovered_tenders[tender["uuid"]]["state"], "retired")
+        with TestCase.assertRaisesRegex(self, UserError, "Keep the original Revolut checkout ownership"):
+            self._rpc("pos.order", "write", [order.ids, {"is_refund": True}])
+        self.assertFalse(order.is_refund)
+
     def test_native_short_line_removal_cannot_turn_an_exposed_sale_into_a_return(self):
         for state in ("pending", "verified"):
             with self.subTest(state=state):
