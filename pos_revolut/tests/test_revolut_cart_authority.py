@@ -568,6 +568,62 @@ class TestRevolutCartAuthority(TerminalTipFixtures, TestPointOfSaleCommon):
         self.provider(base=6000)
         self.assertTrue(self.start(fresh, 60, second_uuid)['operation_id'])
 
+    def test_verified_sale_with_extra_zero_tender_can_be_completed_after_retirement(self):
+        from ..models.cart_authorization import _authority_mutation
+
+        self.product.list_price = 2
+        self.order.lines.write({'price_unit': 2, 'price_subtotal': 2, 'price_subtotal_incl': 2})
+        self.order.amount_total = 2
+        original = self.saved_tender(2)
+        authority = self.prepare(2)
+        self.provider(base=200)
+        verified = self.start(authority, 2)
+        self.assertEqual(self.poll(verified)['state'], 'verified')
+        self.request.reset_mock()
+        self.request.side_effect = AssertionError('Recovery must never call the provider')
+
+        # Recreate a legacy draft with a saved extra tender on an already paid sale.
+        zero_uuid = str(uuid4())
+        with _authority_mutation(self.env):
+            zero = self.saved_tender(0, zero_uuid)
+        with self.assertRaises(UserError), self.env.cr.savepoint():
+            self.session.write({'state': 'closing_control'})
+
+        with self.assertRaises(UserError):
+            self.recover(2, zero_uuid)
+        with self.assertRaises(UserError):
+            self.recover(0, self.line_uuid)
+        protected = self.recover(2, self.line_uuid, remove=True)
+        self.assertEqual(protected['recovery_status'], 'existing_operation')
+        self.assertEqual(protected['operation_id'], verified['operation_id'])
+
+        checked = self.recover(0, zero_uuid)
+        self.assertEqual(checked['recovery_status'], 'unstarted')
+        self.assertEqual(checked['payment_id'], zero.id)
+        self.assertTrue(checked['removal_only'])
+        self.assertFalse(checked['dispatched'])
+        with self.assertRaises(UserError):
+            self.env['pos.order'].revolut_prepare_payment(self.order.id, self.order.uuid, 0,
+                [self.slot(self.line_uuid, 2), self.slot(zero_uuid, 0)], checked['recovery_revision'])
+
+        args = (self.order.id, self.order.uuid, zero_uuid, self.method.id, 0, self.order.currency_id.id)
+        retired = self.env['pos.order'].revolut_remove_unstarted_payment(*args)
+        self.assertEqual(retired['recovery_status'], 'retired')
+        self.assertEqual(self.env['pos.order'].revolut_remove_unstarted_payment(*args), retired)
+        self.assertEqual(self.recover(0, zero_uuid), retired)
+        self.env.invalidate_all()
+        checkout = self.env['pos.order'].revolut_checkout_state(self.order.id, self.order.uuid)
+        self.assertEqual([payment['id'] for payment in checkout['data']['pos.payment']], [original.id])
+        self.assertEqual(checkout['recovered_tenders'][zero_uuid]['state'], 'retired')
+        self.assertEqual(self.order.payment_ids, original)
+        self.assertEqual(original.amount, 2)
+        self.assertEqual(original.revolut_operation_id.id, verified['operation_id'])
+        self.order.action_pos_order_paid()
+        self.assertEqual(self.order.state, 'paid')
+        self.assertTrue(self.session.close_session_from_ui()['successful'])
+        self.assertEqual(self.session.state, 'closed')
+        self.request.assert_not_called()
+
     def test_old_amount_snapshot_rpc_cannot_dispatch(self):
         with self.assertRaises(UserError):
             self.method.revolut_start_payment(self.session.id, self.order.uuid,
