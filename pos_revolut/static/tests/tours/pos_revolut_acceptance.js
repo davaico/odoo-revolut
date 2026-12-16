@@ -363,10 +363,16 @@ registry.category("web_tour.tours").add("pos_revolut_pending_cancel", {
             trigger: ".modal:contains('The Revolut payment was cancelled')",
         },
         Dialog.confirm(),
+        PaymentScreen.emptyPaymentlines("12.34"),
         {
-            content: "Cancelled payment remains unpaid and can be retried",
-            trigger: ".payment-screen .send_payment_request",
+            content: "The original cart can be edited after the cancelled tender is removed",
+            trigger: ".payment-screen",
+            run() {
+                const order = window.posmodel.getOrder();
+                order.lines[0].setQuantity(2);
+            },
         },
+        PaymentScreen.emptyPaymentlines("24.68"),
     ].flat(),
 });
 

@@ -1759,20 +1759,37 @@ test("a cancelled preparation stays undispatched through check and reload until 
     assert.equal(clock.now(), 0);
 });
 
-test("preparation rejection keeps an untouched line editable and sends no start", async () => {
-    const {state, order, line, calls, errors} = fixture({
-        preparePayment: async () => { throw new Error("Review the canonical cart"); },
+test("a failed sale preparation leaves the line editable and removable without offering Resume", async () => {
+    const { state, order, line, calls, errors } = fixture({
+        preparePayment: async () => {
+            throw new Error("Select the exact original draft sale for Revolut payment.");
+        },
     });
-    assert.equal(await state.request(order,line),false);
-    assert.equal(calls.some(({method}) => method === "revolut_start_payment"),false);
-    assert.equal(line.uiState.revolutUndispatched,true);
-    assert.equal(line.uiState.revolutStarted,false);
-    assert.equal(paymentActions(line).canEditAmount,true);
-    assert.equal(paymentActions(line).canDelete,true);
-    assert.equal(paymentActions(line).blocksCheckout,false);
-    assert.equal(paymentOutcome(line),"authority_required");
-    assert.deepEqual(errors,["authority_required"]);
+    assert.equal(await state.request(order, line), false);
+    assert.equal(line.uiState.revolutUndispatched, true);
+    assert.equal(line.uiState.revolutStarted, false);
+    assert.equal(paymentActions(line).canEditAmount, true);
+    assert.equal(paymentActions(line).canDelete, true);
+    assert.equal(paymentActions(line).canResume, false);
+    assert.equal(orderActions(order).blocksAlternativeTender, false);
+    assert.equal(paymentOutcome(line), "preparation_failed");
+    assert.deepEqual(errors, ["preparation_failed"]);
+    assert.equal(await state.request(order, line, { checkOnly: true }), false);
+    assert.deepEqual(calls.map(({ method }) => method), ["revolut_find_payment", "revolut_find_payment"]);
 });
+
+for (const status of ["review_required", "approval_required", "stale"]) {
+    test(`sale preparation offers Resume after a ${status} decision`, async () => {
+        const { state, order, line, calls, errors } = fixture({
+            preparePayment: async () => ({ status }),
+        });
+        assert.equal(await state.request(order, line), false);
+        assert.equal(paymentActions(line).canResume, true);
+        assert.equal(paymentOutcome(line), "authority_required");
+        assert.deepEqual(errors, ["authority_required"]);
+        assert.deepEqual(calls.map(({ method }) => method), ["revolut_find_payment"]);
+    });
+}
 
 test("verified checkout waits for the canonical gross and tip projection", async () => {
     const projection = deferred();

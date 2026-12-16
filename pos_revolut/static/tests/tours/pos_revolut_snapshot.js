@@ -101,7 +101,7 @@ function checkUndispatchedLine(refund) {
         line.uiState.revolutStarted || line.uiState.revolutSnapshot ||
         line.uiState.revolutOperationId || line.uiState.revolutOriginalOperationId ||
         line.transaction_id || line.payment_ref_no ||
-        line.uiState.revolutStartRejected !== (refund ? "snapshot_invalid" : "authority_required")) {
+        line.uiState.revolutStartRejected !== (refund ? "snapshot_invalid" : "preparation_failed")) {
         throw new Error("Snapshot rejection lost identity or retained financial exposure");
     }
     const requestedAmount = refund ? -10 : 10;
@@ -207,7 +207,7 @@ function rejectedSteps(refund) {
         {
             content: "Actionable snapshot feedback leaves the original unpaid line editable",
             trigger: `.payment-screen .electronic_status:contains('${refund
-                ? "Correct the return" : "Review or approve the cart"}')`,
+                ? "Correct the return" : "Could not prepare the cart"}')`,
             async run() {
                 checkUndispatchedLine(refund);
                 if (refund && await window.posmodel.data.call(
@@ -218,10 +218,10 @@ function rejectedSteps(refund) {
                 }
             },
         },
-        checkStatusTwice(refund),
+        ...(refund ? [checkStatusTwice(refund)] : []),
         {
             content: "Correct the real cart without replacing the order or payment line",
-            trigger: ".payment-screen .send_payment_request:contains('Resume')",
+            trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
             async run() {
                 const pos = window.posmodel;
                 const order = pos.getOrder();
@@ -250,7 +250,7 @@ for (const refund of [false, true]) {
             refresh(),
             {
                 content: "Reload retains definite non-dispatch proof and stable identities",
-                trigger: ".payment-screen .send_payment_request:contains('Resume')",
+                trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
                 run() {
                     observeRpc();
                     checkUndispatchedLine(refund);
@@ -259,10 +259,10 @@ for (const refund of [false, true]) {
                     }
                 },
             },
-            checkStatusTwice(refund),
+            ...(refund ? [checkStatusTwice(refund)] : []),
             {
-                content: "Explicit repeated Resume submits one corrected financial request",
-                trigger: ".payment-screen .send_payment_request:contains('Resume')",
+                content: "Repeated action clicks submit one corrected financial request",
+                trigger: `.payment-screen .send_payment_request:contains('${refund ? "Resume" : "Retry"}')`,
                 async run() {
                     this.anchor.click();
                     this.anchor.click();
