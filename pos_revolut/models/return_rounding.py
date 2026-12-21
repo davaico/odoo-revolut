@@ -82,6 +82,19 @@ class PosOrder(models.Model):
         self.invalidate_recordset(["revolut_payable_target", "revolut_has_authority_exposure"])
         self.amount_difference = self.amount_paid - self.amount_total
 
+    def _revolut_check_line_subtotals(self):
+        # Older orders retain native subtotals. Require one consistent
+        # representation across the entire order.
+        def matches(amounts):
+            return all(not self.currency_id.compare_amounts(line[name], amount)
+                       for line, values in amounts for name, amount in values.items())
+
+        if matches((line, line._compute_amount_line_all()) for line in self.lines):
+            return
+        adjusted = self._revolut_adjusted_subtotals()
+        if len(adjusted) != len(self.lines) or not matches(adjusted.items()):
+            raise UserError(_("The Revolut order line totals do not match its financial contents."))
+
     def _revolut_adjusted_subtotals(self):
         # A negative sale adjustment is shared across the goods. Reuse the
         # accounting allocation even when the adjustment itself returns later.
