@@ -826,10 +826,9 @@ class PosOrder(models.Model):
                 # POS can resend raw subtotals after reservation. Keep the
                 # saved allocation on updates and CREATE replays by UUID.
                 # All other fields still pass through native mutation checks.
-                saved = set(existing_order.lines.mapped("uuid"))
                 commands = []
                 for command in order["lines"]:
-                    if command[0] == 1 or (command[0] == 0 and command[2].get("uuid") in saved):
+                    if command[0] == 1:
                         values = dict(command[2])
                         values.pop("price_subtotal", None)
                         values.pop("price_subtotal_incl", None)
