@@ -214,7 +214,7 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         self.payload["payment_ids"][0][2].update(amount=self.payload["amount_paid"], transaction_id=False)
         self.refund_id = str(uuid4())
 
-    def _complete_return(self, expected, refunded=0):
+    def _complete_return(self, expected, refunded=0, *, replay=False):
         manager = self._mutation_actor()
         source = self._rpc_refund_sources(manager)[0]
         self.assertEqual(source["return_total_minor"], expected)
@@ -240,7 +240,18 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         # Final checkout sends the already saved cart unchanged, as the POS
         # does after reloading a manager-created native return.
         checkout = deepcopy(self.payload)
-        checkout["lines"] = []
+        if replay:
+            saved = self.env["pos.order"].search([("uuid", "=", checkout["uuid"])])
+            saved_ids = {line.uuid: line.id for line in saved.lines}
+            # Replay stale UI amounts by both database ID and local UUID.
+            first, second = [command[2] for command in checkout["lines"]]
+            checkout["lines"] = [[1, saved_ids[first["uuid"]], first], [0, 0, second]]
+            changed = deepcopy(checkout)
+            changed["lines"][0][2]["qty"] *= 2
+            with self.assertRaises(UserError), self.env.cr.savepoint():
+                self._rpc_refund(manager, "pos.order", "sync_from_ui", [[changed]])
+        else:
+            checkout["lines"] = []
         self._rpc_refund(manager, "pos.order", "sync_from_ui", [[checkout]])
         self.env.invalidate_all()
         refund = self.env["pos.revolut.refund.operation"].browse(started["operation_id"])
@@ -376,6 +387,12 @@ class TestDiscountedRoundedReturns(CommonPosTest):
                     self.assertTrue(all(row["base_minor"] >= 0 for row in refund.return_allocation))
                 self.assertEqual(refunded, 2700)
                 self.assertEqual(sorted(self.original.lines.mapped("price_unit")), [-3, 10, 20])
+
+    def test_adjusted_return_keeps_reserved_subtotals_on_checkout_replay(self):
+        self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
+        self._return_lines([1, 1, 0], 2700)
+        order = self._complete_return(2700, replay=True).pos_order_id
+        self.assertEqual(sorted(order.lines.mapped("price_subtotal_incl")), [-18, -9])
 
     def test_adjusted_return_rejects_mixed_legacy_and_allocated_subtotals(self):
         self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
