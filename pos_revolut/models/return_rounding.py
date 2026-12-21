@@ -74,50 +74,8 @@ class PosOrder(models.Model):
             self.invalidate_recordset(["amount_total"])
             self.write({"revolut_return_allocation": allocation,
                         "amount_total": target / (10 ** self.currency_id.decimal_places)})
-            # Only the initial projection depends on the extension. Recovery
-            # must still recognize the frozen amounts if it is later removed.
-            if (self.state == "draft" and callable(getattr(self, "_de_check_money_integrity", None))
-                    and not self._revolut_has_exposure()):
-                for line, amounts in self._revolut_adjusted_subtotals().items():
-                    if line.price_subtotal_incl != amounts["price_subtotal_incl"]:
-                        line.write({"price_subtotal_incl": amounts["price_subtotal_incl"]})
         self.invalidate_recordset(["revolut_payable_target", "revolut_has_authority_exposure"])
         self.amount_difference = self.amount_paid - self.amount_total
-
-    def _revolut_check_line_subtotals(self):
-        # Older orders retain native subtotals. Require one consistent
-        # representation across the entire order.
-        def matches(amounts):
-            return all(not self.currency_id.compare_amounts(line[name], amount)
-                       for line, values in amounts for name, amount in values.items())
-
-        if matches((line, line._compute_amount_line_all()) for line in self.lines):
-            return
-        adjusted = self._revolut_adjusted_subtotals()
-        if len(adjusted) != len(self.lines) or not matches(adjusted.items()):
-            raise UserError(_("The Revolut order line totals do not match its financial contents."))
-
-    def _revolut_has_sale_adjustment(self):
-        return bool(self.revolut_return_allocation
-                    and any(line.price_subtotal_incl < 0
-                            for line in self.lines.refunded_orderline_id.order_id.lines))
-
-    def _revolut_adjusted_subtotals(self):
-        # A negative sale adjustment is shared across the goods. Reuse the
-        # accounting allocation even when the adjustment itself returns later.
-        if not self._revolut_has_sale_adjustment():
-            return {}
-        amounts = {}
-        sign = 1 if self.is_refund else -1
-        for base in self._prepare_tax_base_line_values():
-            excluded = base["manual_total_excluded_currency"]
-            tax = sum(item["tax_amount_currency"] for item in base["tax_details"]["taxes_data"])
-            amounts[base["record"]] = {
-                # POS analysis signs the native tax-exclusive base independently.
-                "price_subtotal": base["record"]._compute_amount_line_all()["price_subtotal"],
-                "price_subtotal_incl": sign * self.currency_id.round(excluded + tax),
-            }
-        return amounts
 
     def _process_saved_order(self, draft):
         # Native synchronization stores browser floating subtotals verbatim.

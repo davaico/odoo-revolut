@@ -918,18 +918,12 @@ class ReturnAllocation:
             })
         return result
 
-    def _preflight_money_integrity(self, order):
-        # Some POS extensions validate the proposed paid write. Run only
-        # their validator, never the paid transition or stock/accounting work.
-        check = getattr(order, "_de_check_money_integrity", None)
-        if check is None:
-            return
+    def _preflight_refund(self, order):
         try:
-            # Mirror the totals at native checkout without persisting changes
-            # from either recomputation or the optional validator.
+            # Discard recomputed fields and any writes by extension checks.
             with closing(self.env.cr.savepoint()):
-                order._compute_prices()
-                if check({"state": "paid"}) is False:
+                order._revolut_check_order_totals()
+                if order._revolut_preflight_refund() is False:
                     raise UserError(_("The POS integrity check refused this return."))
         except AccessError:
             raise
@@ -1083,7 +1077,7 @@ class ReturnAllocation:
         ]):
             raise UserError(_("This return has already been completed."))
         return_order._revolut_freeze_return_allocation(return_allocation)
-        self._preflight_money_integrity(return_order)
+        self._preflight_refund(return_order)
         refund = refunds.create({
             "original_operation_id": source.id, "pos_session_id": session.id,
             "order_uuid": order_uuid, "payment_line_uuid": payment_line_uuid,
