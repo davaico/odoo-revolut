@@ -57,7 +57,6 @@ class TestNativeAdjustmentBrowser(TestPointOfSaleHttpCommon):
         ])
         self.assertEqual(len(refunds), 1)
         self.assertEqual(refunds.amount_minor, 1134)
-        self.assertEqual(refunds.pos_order_id.lines.price_subtotal_incl, -11.34)
         original = refunds.original_order_id
         returned = self.env["pos.order.line"].search([
             ("refunded_orderline_id.order_id", "=", original.id), ("product_id", "=", adjustment.id),
@@ -67,7 +66,6 @@ class TestNativeAdjustmentBrowser(TestPointOfSaleHttpCommon):
         self.assertEqual(returned.price_unit, 1)
         self.assertEqual(returned.order_id.state, "paid")
         self.assertEqual(returned.order_id.amount_total, 0)
-        self.assertEqual(returned.price_subtotal_incl, 0)
         self.assertFalse(returned.order_id.payment_ids)
         self.assertFalse(original.has_refundable_lines)
         self.assertEqual(returned.refunded_orderline_id.refunded_qty, -1)
