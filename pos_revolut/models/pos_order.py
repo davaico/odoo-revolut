@@ -385,14 +385,7 @@ class PosOrder(models.Model):
             if exposed or (
                 order.state not in {"draft", "cancel"} and return_source
             ):
-                # Older orders retain native, unallocated subtotals. Require
-                # one consistent representation across the entire order.
-                if any(order.currency_id.compare_amounts(line[name], amount)
-                       for line in order.lines for name, amount in line._compute_amount_line_all().items()):
-                    adjusted = order._revolut_adjusted_subtotals()
-                    if not adjusted or any(order.currency_id.compare_amounts(line[name], amount)
-                                           for line in order.lines for name, amount in adjusted[line].items()):
-                        raise UserError(_("The Revolut order line totals do not match its financial contents."))
+                order._revolut_check_line_subtotals()
                 # Use Odoo's tax engine, including its rounding rules, rather
                 # than trusting client totals or duplicating tax arithmetic.
                 totals = (order.amount_total, order.amount_tax)

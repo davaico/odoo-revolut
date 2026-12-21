@@ -375,6 +375,26 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
                 self.assertEqual(refunded, 2700)
                 self.assertEqual(sorted(self.original.lines.mapped("price_unit")), [-3, 10, 20])
 
+    def test_adjusted_return_rejects_mixed_legacy_and_allocated_subtotals(self):
+        self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
+        self._return_lines([1, 1, 1], 2700)
+        order = self._complete_return(2700).pos_order_id
+        order._check_revolut_order()
+        # Simulate a partially restored pre-upgrade record. Normal ORM
+        # writes already forbid edits to exposed refund lines.
+        order.lines.flush_recordset()
+        for price in (10, 20, -3):
+            self.env.cr.execute("""
+                UPDATE pos_order_line SET price_subtotal = -price_unit,
+                    price_subtotal_incl = -price_unit
+                WHERE order_id = %s AND price_unit = %s
+            """, (order.id, price))
+            order.lines.invalidate_recordset(["price_subtotal", "price_subtotal_incl"])
+            if price == 10:
+                with self.assertRaisesRegex(UserError, "line totals do not match"):
+                    order._check_revolut_order()
+        order._check_revolut_order()
+
     def test_global_rounding_up_down_and_uuid_order_conserve_each_partial_return(self):
         self._five_cent_rounding()
         for price, collected in ((10.01, 6005), (10.02, 6015)):
