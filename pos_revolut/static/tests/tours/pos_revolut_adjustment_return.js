@@ -26,7 +26,11 @@ function collectAdjustmentSale() {
         },
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Revolut"),
-        ReceiptScreen.isShown(),
+        {
+            content: "Show the original adjustment sale receipt after Revolut verification",
+            trigger: ".pos .receipt-screen",
+            timeout: 30000,
+        },
         ReceiptScreen.paymentLineContains("Revolut", "11.34"),
     ].flat();
 }

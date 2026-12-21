@@ -331,6 +331,24 @@ class PosOrder(models.Model):
             } for line in self.lines],
         }
 
+    def _revolut_preflight_refund(self):
+        """Extensions may raise UserError after native checks on the locked draft."""
+        return True
+
+    def _revolut_check_order_totals(self):
+        self.ensure_one()
+        for line in self.lines:
+            if any(self.currency_id.compare_amounts(line[name], amount)
+                   for name, amount in line._compute_amount_line_all().items()):
+                raise UserError(_("The Revolut order line totals do not match its financial contents."))
+        # Use Odoo's tax engine, including its rounding rules, rather
+        # than trusting client totals or duplicating tax arithmetic.
+        totals = (self.amount_total, self.amount_tax)
+        self._compute_prices()
+        if any(self.currency_id.compare_amounts(before, after) for before, after in
+               zip(totals, (self.amount_total, self.amount_tax))):
+            raise UserError(_("The Revolut order totals do not match its financial contents."))
+
     def _check_revolut_order(self):
         for order in self:
             exposed = order._revolut_has_exposure()
@@ -356,17 +374,7 @@ class PosOrder(models.Model):
             if exposed or (
                 order.state not in {"draft", "cancel"} and return_source
             ):
-                for line in order.lines:
-                    if any(order.currency_id.compare_amounts(line[name], amount)
-                           for name, amount in line._compute_amount_line_all().items()):
-                        raise UserError(_("The Revolut order line totals do not match its financial contents."))
-                # Use Odoo's tax engine, including its rounding rules, rather
-                # than trusting client totals or duplicating tax arithmetic.
-                totals = (order.amount_total, order.amount_tax)
-                order._compute_prices()
-                if any(order.currency_id.compare_amounts(before, after) for before, after in
-                       zip(totals, (order.amount_total, order.amount_tax))):
-                    raise UserError(_("The Revolut order totals do not match its financial contents."))
+                order._revolut_check_order_totals()
             values = order._revolut_order_values(
                 bounded=bool(exposed or has_revolut_payment or return_source)
             )

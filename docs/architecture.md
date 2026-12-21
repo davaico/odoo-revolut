@@ -20,6 +20,10 @@ Pickup time remains editable outside financial identity. Native Odoo owns slot s
 
 Reserve original quantities and tender capacity before requesting a refund. Completed, pending and uncertain allocations count against limits; base and tip remain separate. Only verified success settles the native negative tender.
 
+Before reserving a new refund, the server runs the checkout line and tax total checks on the locked draft as the requesting user. Native subtotals stay unchanged. For discounted returns, use the frozen `revolut_return_allocation` for entitlement, including base and tip in minor units. A separate sale adjustment can make the payout differ from the sum of the selected native lines.
+
+POS extensions can override `pos.order._revolut_preflight_refund()`, call `super()` and raise `UserError` to refuse a new refund before provider HTTP. Keep the check read-only and safe to repeat. The savepoint rolls back database writes but cannot undo external actions. Existing operations retain their recovery path. Checkout still runs independently. Extensions with rules only on the paid transition must explicitly integrate those rules to reject a draft before dispatch.
+
 External discovery records refunds against known payments but cannot infer returned goods. Managers complete or associate native returns, or record financial-only accounting corrections. These actions send no new refund.
 
 ## Source map

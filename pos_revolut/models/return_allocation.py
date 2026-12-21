@@ -1,6 +1,6 @@
 """Return invariants shared by source discovery, reservation, and checkout."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -8,7 +8,9 @@ from odoo import _
 from odoo.exceptions import AccessError, UserError
 from odoo.tools import float_round
 
-from .financial_snapshot import MAX_LINES, check_line_count, check_line_count_size, snapshot_id
+from .financial_snapshot import (
+    MAX_LINES, FinancialSnapshotError, check_line_count, check_line_count_size, snapshot_id,
+)
 
 
 @dataclass(frozen=True)
@@ -916,6 +918,20 @@ class ReturnAllocation:
             })
         return result
 
+    def _preflight_refund(self, order):
+        try:
+            # Discard recomputed fields and any writes by extension checks.
+            with closing(self.env.cr.savepoint()):
+                order._revolut_check_order_totals()
+                if order._revolut_preflight_refund() is False:
+                    raise UserError(_("The POS integrity check refused this return."))
+        except AccessError:
+            raise
+        except UserError as error:
+            # The start RPC independently checks for earlier attempts before
+            # telling the POS that this line is safe to correct and retry.
+            raise FinancialSnapshotError(str(error)) from error
+
     def reserve(self, method, session, order_uuid, payment_line_uuid, normalized,
                 minor, currency, financial_snapshot, original_operation_id,
                 base_amount_minor=None, tip_amount_minor=None):
@@ -1061,6 +1077,7 @@ class ReturnAllocation:
         ]):
             raise UserError(_("This return has already been completed."))
         return_order._revolut_freeze_return_allocation(return_allocation)
+        self._preflight_refund(return_order)
         refund = refunds.create({
             "original_operation_id": source.id, "pos_session_id": session.id,
             "order_uuid": order_uuid, "payment_line_uuid": payment_line_uuid,
