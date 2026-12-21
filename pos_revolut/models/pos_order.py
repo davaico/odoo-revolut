@@ -739,6 +739,21 @@ class PosOrder(models.Model):
             )
             if refunds is None:
                 self._validate_revolut_settlement(effective, existing_order)
+            if (existing_order and order.get("lines") and existing_order.revolut_return_allocation
+                    and existing_order._revolut_has_exposure() and existing_order._revolut_adjusted_subtotals()):
+                # POS can resend raw subtotals after reservation. Keep the
+                # saved allocation on updates and CREATE replays by UUID.
+                # All other fields still pass through native mutation checks.
+                saved = set(existing_order.lines.mapped("uuid"))
+                commands = []
+                for command in order["lines"]:
+                    if command[0] == 1 or (command[0] == 0 and command[2].get("uuid") in saved):
+                        values = dict(command[2])
+                        values.pop("price_subtotal", None)
+                        values.pop("price_subtotal_incl", None)
+                        command = [command[0], command[1], values]
+                    commands.append(command)
+                order = dict(order, lines=commands)
             order_id = super()._process_order(order, existing_order)
             mutation.watch(self.browse(order_id))
             return order_id
