@@ -71,7 +71,8 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         self.pos_config_usd.write({"cash_rounding": True, "only_round_cash_method": False,
                                    "rounding_method": rounding.id})
 
-    def _collected_sale(self, lines, collected_minor, *, taxes=None, line_taxes=None, stock=False, partner=None, discount=0):
+    def _collected_sale(self, lines, collected_minor, *, taxes=None, line_taxes=None, stock=False,
+                        partner=None, line_discounts=None):
         """Capture and report fixture through public preparation/start/poll."""
         from odoo.addons.pos_revolut.models.terminal_tip import REPORT_COLUMNS
         precision = self.session.currency_id.decimal_places
@@ -81,7 +82,10 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         sale = self._order_payload(str(uuid4()), str(uuid4()), payment_status="waiting")
         template = sale["lines"][0][2]
         sale["lines"] = []
+        subtotal = 0
         for index, (price, quantity) in enumerate(lines):
+            discount = line_discounts[index] if line_discounts is not None else 0
+            subtotal += price * quantity * (1 - discount / 100)
             applied_tax = line_taxes[index] if line_taxes is not None else taxes
             product = self.env["product.product"].create({
                 "name": f"Return allocation product {index}", "list_price": price,
@@ -102,8 +106,7 @@ class TestDiscountedRoundedReturns(CommonPosTest):
                 values.update(tax_ids=[Command.set(applied_tax.ids)], price_subtotal=calculated["total_excluded"],
                               price_subtotal_incl=calculated["total_included"])
             sale["lines"].append(Command.create(values))
-        sale.update(state="draft", amount_paid=0,
-                    amount_total=self.session.currency_id.round(sum(price * qty * (1 - discount / 100) for price, qty in lines)))
+        sale.update(state="draft", amount_paid=0, amount_total=self.session.currency_id.round(subtotal))
         if line_taxes is not None:
             sale["amount_total"] = charge_base_minor / factor
         if taxes or line_taxes is not None:
@@ -316,8 +319,64 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         self.assertEqual(self.original.amount_total, 0.01)
         self.request.assert_not_called()
 
+    def _complete_native_adjusted_return(self, expected, with_hook):
+        if with_hook:
+            self.patch_integrity_check()
+        self._return_lines([1, 1], expected)
+        self.payload["is_refund"] = True
+        # Native Odoo 19 applies the refund sign separately from line amounts.
+        for command in self.payload["lines"]:
+            command[2]["price_subtotal"] *= -1
+            command[2]["price_subtotal_incl"] *= -1
+        refund = self._complete_return(expected)
+        if with_hook:
+            self.original._de_check_money_integrity.assert_called()
+        self.env.flush_all()
+        self.env.invalidate_all()
+        native = refund.pos_order_id
+        report = self.env["report.pos.order"].search([("order_id", "=", native.id)])
+        return native, report
+
+    def test_full_adjusted_return_reverses_session_discount_once(self):
+        self._assert_session_discount_reversal(with_hook=False)
+
+    def test_full_adjusted_return_reverses_session_discount_once_with_hook(self):
+        self._assert_session_discount_reversal(with_hook=True)
+
+    def _assert_session_discount_reversal(self, with_hook):
+        self._collected_sale([(10, 1), (-1, 1)], 800, line_discounts=[10, 0])
+        self.assertAlmostEqual(self.session.get_total_discount(), 1)
+        native, report = self._complete_native_adjusted_return(800, with_hook)
+        self.assertAlmostEqual(native.amount_paid, -8)
+        self.assertCountEqual(native.lines.mapped("price_subtotal"), [9, -1])
+        if not hasattr(native, "_de_check_money_integrity"):
+            self.assertCountEqual(native.lines.mapped("price_subtotal_incl"), [9, -1])
+        self.assertAlmostEqual(sum(report.mapped("total_discount")), -1)
+        self.assertAlmostEqual(self.session.get_total_discount(), 0)
+
+    def test_full_adjusted_return_preserves_tax_exclusive_report(self):
+        self._assert_tax_exclusive_report(with_hook=False)
+
+    def test_full_adjusted_return_preserves_tax_exclusive_report_with_hook(self):
+        self._assert_tax_exclusive_report(with_hook=True)
+
+    def _assert_tax_exclusive_report(self, with_hook):
+        tax = self.env["account.tax"].create({
+            "name": "Included twenty", "amount": 20, "amount_type": "percent",
+            "company_id": self.company.id, "price_include_override": "tax_included",
+        })
+        self._collected_sale([(12, 1), (-1.20, 1)], 1080, taxes=tax, partner=self.partner_mobt)
+        native, report = self._complete_native_adjusted_return(1080, with_hook)
+        self.assertAlmostEqual(native.amount_paid, -10.80)
+        self.assertAlmostEqual(native.amount_tax, -1.80)
+        self.assertCountEqual(native.lines.mapped("price_subtotal"), [10, -1])
+        if not hasattr(native, "_de_check_money_integrity"):
+            self.assertCountEqual(native.lines.mapped("price_subtotal_incl"), [12, -1.20])
+        self.assertAlmostEqual(sum(report.mapped("price_subtotal_excl")), -9)
+        self.assertAlmostEqual(sum(report.mapped("price_total")), -10.80)
+
     def test_discounted_penny_return_native_subtotals_and_reporting(self):
-        self._collected_sale([(0.01, 2)], 1, discount=50)
+        self._collected_sale([(0.01, 2)], 1, line_discounts=[50])
         self._return_lines([1], 1)
         # Match the native POS return serializer (legacy test fixtures omit
         # is_refund and consequently use signed line amounts instead).
@@ -370,6 +429,11 @@ class TestDiscountedRoundedReturns(CommonPosTest):
                     refunded += amount
                 self.assertEqual(refunded, 900)
                 self.assertEqual(self._rpc_refund_sources(self._mutation_actor())[0]["remaining_minor"], 0)
+
+    def patch_integrity_check(self):
+        validator = patch.object(type(self.env["pos.order"]), "_de_check_money_integrity", create=True, return_value=None)
+        validator.start()
+        self.addCleanup(validator.stop)
 
     def _saved_integrity_refund(self):
         manager = self._mutation_actor()
@@ -463,6 +527,7 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         self.assertEqual([call.args[0] for call in self.request.call_args_list], ["GET", "POST"])
 
     def test_adjustment_distributes_across_positive_goods_with_prices_unchanged(self):
+        self.patch_integrity_check()
         for selections, amounts in (([[1, 0, 0], [0, 1, 1]], [900, 1800]),
                                      ([[0, 1, 0], [1, 0, 1]], [1800, 900])):
             with self.subTest(selections=selections):
@@ -473,19 +538,20 @@ class TestDiscountedRoundedReturns(CommonPosTest):
                     refund = self._complete_return(amount, refunded)
                     lines = refund.pos_order_id.lines
                     self.assertEqual(sum(lines.mapped("price_subtotal_incl")), -amount / 100)
-                    self.assertEqual(sum(lines.mapped("price_subtotal")), -amount / 100)
                     refunded += amount
                     self.assertTrue(all(row["base_minor"] >= 0 for row in refund.return_allocation))
                 self.assertEqual(refunded, 2700)
                 self.assertEqual(sorted(self.original.lines.mapped("price_unit")), [-3, 10, 20])
 
     def test_adjusted_return_keeps_reserved_subtotals_on_checkout_replay(self):
+        self.patch_integrity_check()
         self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
         self._return_lines([1, 1, 0], 2700)
         order = self._complete_return(2700, replay=True).pos_order_id
         self.assertEqual(sorted(order.lines.mapped("price_subtotal_incl")), [-18, -9])
 
     def test_adjusted_return_rejects_mixed_legacy_and_allocated_subtotals(self):
+        self.patch_integrity_check()
         self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
         self._return_lines([1, 1, 1], 2700)
         order = self._complete_return(2700).pos_order_id
@@ -623,6 +689,7 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         return native
 
     def test_zero_money_adjustment_reversal_completes_after_goods_refund(self):
+        self.patch_integrity_check()
         for price, quantity in ((-1, 1), (1, -1)):
             with self.subTest(adjustment_price=price, adjustment_quantity=quantity):
                 self._collected_sale([(10, 1), (price, quantity)], 900)

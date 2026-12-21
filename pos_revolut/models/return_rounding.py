@@ -75,10 +75,11 @@ class PosOrder(models.Model):
             self.write({"revolut_return_allocation": allocation,
                         "amount_total": target / (10 ** self.currency_id.decimal_places)})
             # Keep existing exposed operations immutable across upgrades.
-            if self.state == "draft" and not self._revolut_has_exposure():
+            if (self.state == "draft" and self._revolut_needs_integrity_subtotals()
+                    and not self._revolut_has_exposure()):
                 for line, amounts in self._revolut_adjusted_subtotals().items():
-                    if any(line[name] != amount for name, amount in amounts.items()):
-                        line.write(amounts)
+                    if line.price_subtotal_incl != amounts["price_subtotal_incl"]:
+                        line.write({"price_subtotal_incl": amounts["price_subtotal_incl"]})
         self.invalidate_recordset(["revolut_payable_target", "revolut_has_authority_exposure"])
         self.amount_difference = self.amount_paid - self.amount_total
 
@@ -95,11 +96,15 @@ class PosOrder(models.Model):
         if len(adjusted) != len(self.lines) or not matches(adjusted.items()):
             raise UserError(_("The Revolut order line totals do not match its financial contents."))
 
+    def _revolut_needs_integrity_subtotals(self):
+        return bool(self.revolut_return_allocation and callable(getattr(self, "_de_check_money_integrity", None))
+                    and any(line.price_subtotal_incl < 0
+                            for line in self.lines.refunded_orderline_id.order_id.lines))
+
     def _revolut_adjusted_subtotals(self):
         # A negative sale adjustment is shared across the goods. Reuse the
         # accounting allocation even when the adjustment itself returns later.
-        if not self.revolut_return_allocation or not any(
-                line.price_subtotal_incl < 0 for line in self.lines.refunded_orderline_id.order_id.lines):
+        if not self._revolut_needs_integrity_subtotals():
             return {}
         amounts = {}
         sign = 1 if self.is_refund else -1
@@ -107,7 +112,8 @@ class PosOrder(models.Model):
             excluded = base["manual_total_excluded_currency"]
             tax = sum(item["tax_amount_currency"] for item in base["tax_details"]["taxes_data"])
             amounts[base["record"]] = {
-                "price_subtotal": sign * excluded,
+                # POS analysis signs the native tax-exclusive base independently.
+                "price_subtotal": base["record"]._compute_amount_line_all()["price_subtotal"],
                 "price_subtotal_incl": sign * self.currency_id.round(excluded + tax),
             }
         return amounts

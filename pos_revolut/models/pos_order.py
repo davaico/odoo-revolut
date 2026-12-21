@@ -739,8 +739,8 @@ class PosOrder(models.Model):
             )
             if refunds is None:
                 self._validate_revolut_settlement(effective, existing_order)
-            if (existing_order and order.get("lines") and existing_order.revolut_return_allocation
-                    and existing_order._revolut_has_exposure() and existing_order._revolut_adjusted_subtotals()):
+            if (existing_order and order.get("lines") and existing_order._revolut_needs_integrity_subtotals()
+                    and existing_order._revolut_has_exposure()):
                 # POS can resend raw subtotals after reservation. Keep the
                 # saved allocation on updates and CREATE replays by UUID.
                 # All other fields still pass through native mutation checks.
@@ -749,7 +749,6 @@ class PosOrder(models.Model):
                 for command in order["lines"]:
                     if command[0] == 1 or (command[0] == 0 and command[2].get("uuid") in saved):
                         values = dict(command[2])
-                        values.pop("price_subtotal", None)
                         values.pop("price_subtotal_incl", None)
                         command = [command[0], command[1], values]
                     commands.append(command)
@@ -761,6 +760,16 @@ class PosOrder(models.Model):
 
 class PosOrderLine(models.Model):
     _inherit = "pos.order.line"
+
+    def _get_discount_amount(self):
+        amount = super()._get_discount_amount()
+        if not self.order_id._revolut_needs_integrity_subtotals():
+            return amount
+        # The allocated gross includes a separate sale adjustment. Remove
+        # its contribution from Odoo's percentage discount calculation.
+        native = self._compute_amount_line_all()["price_subtotal_incl"]
+        sign = -1 if self.price_unit * self.qty < 0 else 1
+        return amount + sign * (abs(self.price_subtotal_incl) - abs(native))
 
     _REVOLUT_MUTATION_FIELDS = {
         "uuid", "order_id", "company_id", "product_id", "qty", "price_unit", "discount",

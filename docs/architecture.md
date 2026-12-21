@@ -22,6 +22,8 @@ Reserve original quantities and tender capacity before requesting a refund. Comp
 
 For a new refund, the server checks the saved draft under the reservation locks. If a POS extension provides `pos.order._de_check_money_integrity`, the server recomputes totals and calls that validator with `{"state": "paid"}` as the requesting user before creating the refund operation or contacting Revolut. A refusal or exception stops dispatch. Existing operations use their recorded status without a new check.
 
+Without the validator, Odoo keeps both native line subtotals. With the validator, returns of sales containing a negative adjustment expose the allocated gross on each refund line so the check can compare it to the payout. The tax-exclusive subtotal stays native for POS analysis. Session discounts exclude the separate adjustment by using the native gross for the percentage discount calculation.
+
 This optional validator must be safe to run on a draft and to repeat at checkout. Its database changes roll back to a savepoint. It must not commit, schedule callbacks or perform external actions. The preflight does not mark the order paid or simulate a successful payment. Final checkout still runs its own checks and can fail if data changes or a rule depends on the completed payment. Reconcile any submitted refund before retrying.
 
 External discovery records refunds against known payments but cannot infer returned goods. Managers complete or associate native returns, or record financial-only accounting corrections. These actions send no new refund.
