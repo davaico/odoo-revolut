@@ -82,8 +82,9 @@ class PosOrder(models.Model):
             self.invalidate_recordset(["amount_total"])
             self.write({"revolut_return_allocation": allocation,
                         "amount_total": target / (10 ** self.currency_id.decimal_places)})
-            # Keep existing exposed operations immutable across upgrades.
-            if (self.state == "draft" and self._revolut_needs_integrity_subtotals()
+            # Only the initial projection depends on the extension. Recovery
+            # must still recognize the frozen amounts if it is later removed.
+            if (self.state == "draft" and callable(getattr(self, "_de_check_money_integrity", None))
                     and not self._revolut_has_exposure()):
                 for line, amounts in self._revolut_adjusted_subtotals().items():
                     if line.price_subtotal_incl != amounts["price_subtotal_incl"]:
@@ -104,15 +105,15 @@ class PosOrder(models.Model):
         if len(adjusted) != len(self.lines) or not matches(adjusted.items()):
             raise UserError(_("The Revolut order line totals do not match its financial contents."))
 
-    def _revolut_needs_integrity_subtotals(self):
-        return bool(self.revolut_return_allocation and callable(getattr(self, "_de_check_money_integrity", None))
+    def _revolut_has_sale_adjustment(self):
+        return bool(self.revolut_return_allocation
                     and any(line.price_subtotal_incl < 0
                             for line in self.lines.refunded_orderline_id.order_id.lines))
 
     def _revolut_adjusted_subtotals(self):
         # A negative sale adjustment is shared across the goods. Reuse the
         # accounting allocation even when the adjustment itself returns later.
-        if not self._revolut_needs_integrity_subtotals():
+        if not self._revolut_has_sale_adjustment():
             return {}
         amounts = {}
         sign = -1
