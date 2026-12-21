@@ -367,6 +367,9 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
                 for selection, amount in zip(selections, amounts):
                     self._return_lines(selection, amount)
                     refund = self._complete_return(amount, refunded)
+                    lines = refund.pos_order_id.lines
+                    self.assertEqual(sum(lines.mapped("price_subtotal_incl")), -amount / 100)
+                    self.assertEqual(sum(lines.mapped("price_subtotal")), -amount / 100)
                     refunded += amount
                     self.assertTrue(all(row["base_minor"] >= 0 for row in refund.return_allocation))
                 self.assertEqual(refunded, 2700)
@@ -497,10 +500,12 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
             with self.subTest(adjustment_price=price, adjustment_quantity=quantity):
                 self._collected_sale([(10, 1), (price, quantity)], 900)
                 self._return_lines([1, 0], 900)
-                self._complete_return(900)
+                refund = self._complete_return(900)
+                self.assertEqual(refund.pos_order_id.lines.price_subtotal_incl, -9)
                 self.assertTrue(self.original.has_refundable_lines)
                 self._return_lines([0, 1], 0)
                 native = self._complete_zero_return()
+                self.assertEqual(native.lines.price_subtotal_incl, 0)
                 self.assertEqual(native.lines.qty, -quantity)
                 self.assertEqual(native.lines.price_unit, price)
                 for line in self.original.lines:

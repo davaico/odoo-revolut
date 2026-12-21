@@ -82,8 +82,30 @@ class PosOrder(models.Model):
             self.invalidate_recordset(["amount_total"])
             self.write({"revolut_return_allocation": allocation,
                         "amount_total": target / (10 ** self.currency_id.decimal_places)})
+            # Keep existing exposed operations immutable across upgrades.
+            if self.state == "draft" and not self._revolut_has_exposure():
+                for line, amounts in self._revolut_adjusted_subtotals().items():
+                    if any(line[name] != amount for name, amount in amounts.items()):
+                        line.write(amounts)
         self.invalidate_recordset(["revolut_payable_target", "revolut_has_authority_exposure"])
         self.amount_difference = self.amount_paid - self.amount_total
+
+    def _revolut_adjusted_subtotals(self):
+        # A negative sale adjustment is shared across the goods. Reuse the
+        # accounting allocation even when the adjustment itself returns later.
+        if not self.revolut_return_allocation or not any(
+                line.price_subtotal_incl < 0 for line in self.lines.refunded_orderline_id.order_id.lines):
+            return {}
+        amounts = {}
+        sign = -1
+        for base in self._prepare_tax_base_line_values():
+            excluded = base["manual_total_excluded_currency"]
+            tax = sum(item["tax_amount_currency"] for item in base["tax_details"]["taxes_data"])
+            amounts[base["record"]] = {
+                "price_subtotal": sign * excluded,
+                "price_subtotal_incl": sign * self.currency_id.round(excluded + tax),
+            }
+        return amounts
 
     def _process_saved_order(self, draft):
         # Native synchronization stores browser floating subtotals verbatim.
