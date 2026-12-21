@@ -371,6 +371,97 @@ class TestDiscountedRoundedReturns(CommonPosTest):
                 self.assertEqual(refunded, 900)
                 self.assertEqual(self._rpc_refund_sources(self._mutation_actor())[0]["remaining_minor"], 0)
 
+    def _saved_integrity_refund(self):
+        manager = self._mutation_actor()
+        self._save_return_draft(actor=manager)
+        payment = self.payload["payment_ids"][0][2]
+
+        def start():
+            return self._rpc_refund(manager, "pos.payment.method", "revolut_start_refund", [
+                [self.revolut_method.id], self.session.id, self.payload["uuid"], payment["uuid"],
+                payment["amount"], self.session.currency_id.id, self.payload, self.source.id, 900, 0,
+            ])
+
+        return start
+
+    def _mock_integrity_refund(self):
+        self.request.side_effect = [
+            self._response(id=self.source.revolut_order_id, state="completed", amount=900,
+                           currency=self.session.currency_id.name, refunded_amount=0),
+            self._refund_response(amount=900),
+        ]
+
+    def test_refund_integrity_rejection_precedes_reservation_and_http(self):
+        self._collected_sale([(10, 1), (-1, 1)], 900)
+        self._return_lines([1, 0], 900)
+        self.payload["amount_total"] = -9
+        start = self._saved_integrity_refund()
+        self.request.side_effect = AssertionError("Rejected refund reached Revolut")
+
+        def check(order, values):
+            self.assertFalse(order.env.su)
+            self.assertEqual(order.state, "draft")
+            self.assertEqual(values, {"state": "paid"})
+            self.assertEqual(order.amount_total, -9)
+            self.assertEqual(order.amount_paid, -9)
+            self.assertEqual(order.lines.price_subtotal_incl, -9)
+            self.assertTrue(order.revolut_return_allocation)
+            if order.lines.refunded_orderline_id.price_subtotal_incl > self.original.amount_total:
+                raise UserError("Linked goods exceed the refundable balance")
+
+        with patch.object(type(self.original), "_de_check_money_integrity", check, create=True):
+            result = start()
+        self.assertEqual(result["start_rejected"], "snapshot_invalid")
+        self.assertFalse(result["dispatched"])
+        self.assertIn("Linked goods exceed", result["message"])
+        self.assertEqual(result["order_uuid"], self.payload["uuid"])
+        self.assertEqual(result["payment_line_uuid"], self.payload["payment_ids"][0][2]["uuid"])
+        self.assertFalse(self.env["pos.revolut.refund.operation"].search_count([
+            ("order_uuid", "=", self.payload["uuid"]),
+        ]))
+        self.assertEqual(self.env["pos.order"].browse(self.payload["id"]).state, "draft")
+        self.request.assert_not_called()
+
+    def test_refund_integrity_refusal_and_error_allow_corrected_retry(self):
+        self._collected_sale([(10, 1), (-1, 1)], 900)
+        self._return_lines([1, 1], 900)
+        start = self._saved_integrity_refund()
+        self.request.side_effect = AssertionError("Blocked refund reached Revolut")
+        with patch.object(type(self.original), "_de_check_money_integrity", create=True,
+                          side_effect=[False, RuntimeError("Validator unavailable"), None]) as check:
+            self.assertFalse(start()["dispatched"])
+            with self.assertRaisesRegex(RuntimeError, "Validator unavailable"):
+                start()
+            self.request.assert_not_called()
+            self.assertFalse(self.env["pos.revolut.refund.operation"].search_count([
+                ("order_uuid", "=", self.payload["uuid"]),
+            ]))
+            self._mock_integrity_refund()
+            self.assertEqual(start()["state"], "pending")
+            self.assertEqual(check.call_count, 3)
+        self.assertEqual(sum(call.args[0] == "POST" for call in self.request.call_args_list), 1)
+
+    def test_refund_integrity_success_discards_writes_and_replay_skips_check(self):
+        self._collected_sale([(10, 1), (-1, 1)], 900)
+        self._return_lines([1, 1], 900)
+        start = self._saved_integrity_refund()
+        calls = []
+
+        def check(order, values):
+            self.request.assert_not_called()
+            calls.append(order.uuid)
+            order.env.cr.execute("UPDATE pos_order SET amount_paid = 999 WHERE id = %s", [order.id])
+
+        with patch.object(type(self.original), "_de_check_money_integrity", check, create=True):
+            self._mock_integrity_refund()
+            started = start()
+            self.assertEqual(started["state"], "pending")
+            self.env.invalidate_all()
+            self.assertNotEqual(self.env["pos.order"].browse(self.payload["id"]).amount_paid, 999)
+            self.assertEqual(start()["operation_id"], started["operation_id"])
+        self.assertEqual(calls, [self.payload["uuid"]])
+        self.assertEqual([call.args[0] for call in self.request.call_args_list], ["GET", "POST"])
+
     def test_adjustment_distributes_across_positive_goods_with_prices_unchanged(self):
         for selections, amounts in (([[1, 0, 0], [0, 1, 1]], [900, 1800]),
                                      ([[0, 1, 0], [1, 0, 1]], [1800, 900])):

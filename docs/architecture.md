@@ -20,6 +20,10 @@ Pickup time remains editable outside financial identity. Native Odoo owns slot s
 
 Reserve original quantities and tender capacity before requesting a refund. Completed, pending and uncertain allocations count against limits; base and tip remain separate. Only verified success settles the native negative tender.
 
+For a new refund, the server checks the saved draft under the reservation locks. If a POS extension provides `pos.order._de_check_money_integrity`, the server recomputes totals and calls that validator with `{"state": "paid"}` as the requesting user before creating the refund operation or contacting Revolut. A refusal or exception stops dispatch. Existing operations use their recorded status without a new check.
+
+This optional validator must be safe to run on a draft and to repeat at checkout. Its database changes roll back to a savepoint. It must not commit, schedule callbacks or perform external actions. The preflight does not mark the order paid or simulate a successful payment. Final checkout still runs its own checks and can fail if data changes or a rule depends on the completed payment. Reconcile any submitted refund before retrying.
+
 External discovery records refunds against known payments but cannot infer returned goods. Managers complete or associate native returns, or record financial-only accounting corrections. These actions send no new refund.
 
 ## Source map
