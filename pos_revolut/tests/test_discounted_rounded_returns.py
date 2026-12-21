@@ -249,10 +249,11 @@ class TestDiscountedRoundedReturns(CommonPosTest):
             # Replay stale UI amounts by both database ID and local UUID.
             first, second = [command[2] for command in checkout["lines"]]
             checkout["lines"] = [[1, saved_ids[first["uuid"]], first], [0, 0, second]]
-            changed = deepcopy(checkout)
-            changed["lines"][0][2]["qty"] *= 2
-            with self.assertRaises(UserError), self.env.cr.savepoint():
-                self._rpc_refund(manager, "pos.order", "sync_from_ui", [[changed]])
+            for field in ("qty", "price_subtotal_incl"):
+                changed = deepcopy(checkout)
+                changed["lines"][0][2][field] *= 2
+                with self.assertRaises(UserError), self.env.cr.savepoint():
+                    self._rpc_refund(manager, "pos.order", "sync_from_ui", [[changed]])
         else:
             checkout["lines"] = []
         self._rpc_refund(manager, "pos.order", "sync_from_ui", [[checkout]])
@@ -549,6 +550,36 @@ class TestDiscountedRoundedReturns(CommonPosTest):
         self._return_lines([1, 1, 0], 2700)
         order = self._complete_return(2700, replay=True).pos_order_id
         self.assertEqual(sorted(order.lines.mapped("price_subtotal_incl")), [-18, -9])
+
+    def _start_with_temporary_validator(self):
+        start = self._start_allocated
+
+        def reserve(*args):
+            # The extension disappears after dispatch, before polling and checkout.
+            with patch.object(type(self.original), "_de_check_money_integrity",
+                              create=True, return_value=None) as validator:
+                result = start(*args)
+                validator.assert_called_once()
+                return result
+
+        return patch.object(self, "_start_allocated", reserve)
+
+    def test_verified_partial_refund_survives_validator_removal(self):
+        self._collected_sale([(10, 1), (-1, 1)], 900)
+        self._return_lines([1, 0], 900)
+        with self._start_with_temporary_validator():
+            refund = self._complete_return(900)
+        self.assertEqual(refund.pos_order_id.lines.price_subtotal_incl, -9)
+        self.assertEqual([call.args[0] for call in self.request.call_args_list], ["GET", "POST", "GET"])
+
+    def test_adjusted_checkout_replay_and_discount_survive_validator_removal(self):
+        self._collected_sale([(10, 1), (-1, 1)], 800, line_discounts=[10, 0])
+        self._return_lines([1, 1], 800)
+        with self._start_with_temporary_validator():
+            order = self._complete_return(800, replay=True).pos_order_id
+        self.assertCountEqual(order.lines.mapped("price_subtotal_incl"), [-8, 0])
+        self.assertAlmostEqual(self.session.get_total_discount(), 0)
+        self.assertEqual(sum(call.args[0] == "POST" for call in self.request.call_args_list), 1)
 
     def test_adjusted_return_rejects_mixed_legacy_and_allocated_subtotals(self):
         self.patch_integrity_check()

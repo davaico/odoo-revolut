@@ -739,17 +739,20 @@ class PosOrder(models.Model):
             )
             if refunds is None:
                 self._validate_revolut_settlement(effective, existing_order)
-            if (existing_order and order.get("lines") and existing_order._revolut_needs_integrity_subtotals()
+            if (existing_order and order.get("lines") and existing_order._revolut_has_sale_adjustment()
                     and existing_order._revolut_has_exposure()):
-                # POS can resend raw subtotals after reservation. Keep the
-                # saved allocation on updates and CREATE replays by UUID.
-                # All other fields still pass through native mutation checks.
-                saved = set(existing_order.lines.mapped("uuid"))
+                # Ignore only a replay of the native gross on a line whose
+                # reserved gross differs. Other edits keep the normal checks.
+                by_id = {line.id: line for line in existing_order.lines}
+                by_uuid = {line.uuid: line for line in existing_order.lines}
                 commands = []
                 for command in order["lines"]:
-                    if command[0] == 1 or (command[0] == 0 and command[2].get("uuid") in saved):
+                    line = by_id.get(command[1]) if command[0] == 1 else None
+                    if command[0] == 0:
+                        line = by_uuid.get(command[2].get("uuid"))
+                    if line and line._revolut_is_native_gross_replay(command[2].get("price_subtotal_incl")):
                         values = dict(command[2])
-                        values.pop("price_subtotal_incl", None)
+                        values.pop("price_subtotal_incl")
                         command = [command[0], command[1], values]
                     commands.append(command)
                 order = dict(order, lines=commands)
@@ -761,13 +764,22 @@ class PosOrder(models.Model):
 class PosOrderLine(models.Model):
     _inherit = "pos.order.line"
 
+    def _revolut_is_native_gross_replay(self, gross):
+        if type(gross) not in (int, float) or gross == self.price_subtotal_incl:
+            return False
+        native = self._compute_amount_line_all()["price_subtotal_incl"]
+        return (self.currency_id.compare_amounts(self.price_subtotal_incl, native) != 0
+                and self.currency_id.compare_amounts(gross, native) == 0)
+
     def _get_discount_amount(self):
         amount = super()._get_discount_amount()
-        if not self.order_id._revolut_needs_integrity_subtotals():
+        if not self.order_id._revolut_has_sale_adjustment():
             return amount
         # The allocated gross includes a separate sale adjustment. Remove
         # its contribution from Odoo's percentage discount calculation.
         native = self._compute_amount_line_all()["price_subtotal_incl"]
+        if not self.currency_id.compare_amounts(self.price_subtotal_incl, native):
+            return amount
         sign = -1 if self.price_unit * self.qty < 0 else 1
         return amount + sign * (abs(self.price_subtotal_incl) - abs(native))
 
