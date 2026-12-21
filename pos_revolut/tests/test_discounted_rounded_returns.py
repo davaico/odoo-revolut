@@ -246,7 +246,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         if replay:
             saved = self.env["pos.order"].search([("uuid", "=", checkout["uuid"])])
             saved_ids = {line.uuid: line.id for line in saved.lines}
-            # Replay stale UI amounts by both database ID and local UUID.
+            # Replay native UI amounts by both database ID and local UUID.
             first, second = [command[2] for command in checkout["lines"]]
             checkout["lines"] = [[1, saved_ids[first["uuid"]], first], [0, 0, second]]
             for field in ("qty", "price_subtotal_incl"):
@@ -326,7 +326,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         self.payload["is_refund"] = True
         refund = self._complete_return(expected)
         if with_hook:
-            self.original._de_check_money_integrity.assert_called()
+            self.original._revolut_preflight_refund.assert_called_once()
         self.env.flush_all()
         self.env.invalidate_all()
         native = refund.pos_order_id
@@ -345,8 +345,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         native, report = self._complete_native_adjusted_return(800, with_hook)
         self.assertAlmostEqual(native.amount_paid, -8)
         self.assertCountEqual(native.lines.mapped("price_subtotal"), [-9, 1])
-        if not hasattr(native, "_de_check_money_integrity"):
-            self.assertCountEqual(native.lines.mapped("price_subtotal_incl"), [-9, 1])
+        self.assertCountEqual(native.lines.mapped("price_subtotal_incl"), [-9, 1])
         self.assertAlmostEqual(sum(report.mapped("total_discount")), -1)
         self.assertAlmostEqual(self.session.get_total_discount(), 0)
 
@@ -366,8 +365,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         self.assertAlmostEqual(native.amount_paid, -10.80)
         self.assertAlmostEqual(native.amount_tax, -1.80)
         self.assertCountEqual(native.lines.mapped("price_subtotal"), [-10, 1])
-        if not hasattr(native, "_de_check_money_integrity"):
-            self.assertCountEqual(native.lines.mapped("price_subtotal_incl"), [-12, 1.20])
+        self.assertCountEqual(native.lines.mapped("price_subtotal_incl"), [-12, 1.20])
         self.assertAlmostEqual(sum(report.mapped("price_subtotal_excl")), -9)
         self.assertAlmostEqual(sum(report.mapped("price_total")), -10.80)
 
@@ -426,7 +424,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
                 self.assertEqual(self._rpc_refund_sources(self._mutation_actor())[0]["remaining_minor"], 0)
 
     def patch_integrity_check(self):
-        validator = patch.object(type(self.env["pos.order"]), "_de_check_money_integrity", create=True, return_value=None)
+        validator = patch.object(type(self.env["pos.order"]), "_revolut_preflight_refund", return_value=None)
         validator.start()
         self.addCleanup(validator.stop)
 
@@ -457,18 +455,17 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         start = self._saved_integrity_refund()
         self.request.side_effect = AssertionError("Rejected refund reached Revolut")
 
-        def check(order, values):
+        def check(order):
             self.assertFalse(order.env.su)
             self.assertEqual(order.state, "draft")
-            self.assertEqual(values, {"state": "paid"})
             self.assertEqual(order.amount_total, -9)
             self.assertEqual(order.amount_paid, -9)
-            self.assertEqual(order.lines.price_subtotal_incl, -9)
+            self.assertEqual(order.lines.price_subtotal_incl, -10)
             self.assertTrue(order.revolut_return_allocation)
             if order.lines.refunded_orderline_id.price_subtotal_incl > self.original.amount_total:
                 raise UserError("Linked goods exceed the refundable balance")
 
-        with patch.object(type(self.original), "_de_check_money_integrity", check, create=True):
+        with patch.object(type(self.original), "_revolut_preflight_refund", check):
             result = start()
         self.assertEqual(result["start_rejected"], "snapshot_invalid")
         self.assertFalse(result["dispatched"])
@@ -486,7 +483,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         self._return_lines([1, 1], 900)
         start = self._saved_integrity_refund()
         self.request.side_effect = AssertionError("Blocked refund reached Revolut")
-        with patch.object(type(self.original), "_de_check_money_integrity", create=True,
+        with patch.object(type(self.original), "_revolut_preflight_refund",
                           side_effect=[False, RuntimeError("Validator unavailable"), None]) as check:
             self.assertFalse(start()["dispatched"])
             with self.assertRaisesRegex(RuntimeError, "Validator unavailable"):
@@ -506,12 +503,12 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         start = self._saved_integrity_refund()
         calls = []
 
-        def check(order, values):
+        def check(order):
             self.request.assert_not_called()
             calls.append(order.uuid)
             order.env.cr.execute("UPDATE pos_order SET amount_paid = 999 WHERE id = %s", [order.id])
 
-        with patch.object(type(self.original), "_de_check_money_integrity", check, create=True):
+        with patch.object(type(self.original), "_revolut_preflight_refund", check):
             self._mock_integrity_refund()
             started = start()
             self.assertEqual(started["state"], "pending")
@@ -522,7 +519,6 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         self.assertEqual([call.args[0] for call in self.request.call_args_list], ["GET", "POST"])
 
     def test_adjustment_distributes_across_positive_goods_with_prices_unchanged(self):
-        self.patch_integrity_check()
         for selections, amounts in (([[1, 0, 0], [0, 1, 1]], [900, 1800]),
                                      ([[0, 1, 0], [1, 0, 1]], [1800, 900])):
             with self.subTest(selections=selections):
@@ -531,27 +527,25 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
                 for selection, amount in zip(selections, amounts):
                     self._return_lines(selection, amount)
                     refund = self._complete_return(amount, refunded)
-                    lines = refund.pos_order_id.lines
-                    self.assertEqual(sum(lines.mapped("price_subtotal_incl")), -amount / 100)
+                    self.assertEqual(sum(row["base_minor"] for row in refund.return_allocation), amount)
                     refunded += amount
                     self.assertTrue(all(row["base_minor"] >= 0 for row in refund.return_allocation))
                 self.assertEqual(refunded, 2700)
                 self.assertEqual(sorted(self.original.lines.mapped("price_unit")), [-3, 10, 20])
 
-    def test_adjusted_return_keeps_reserved_subtotals_on_checkout_replay(self):
-        self.patch_integrity_check()
+    def test_adjusted_return_keeps_native_subtotals_on_checkout_replay(self):
         self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
         self._return_lines([1, 1, 0], 2700)
         order = self._complete_return(2700, replay=True).pos_order_id
-        self.assertEqual(sorted(order.lines.mapped("price_subtotal_incl")), [-18, -9])
+        self.assertEqual(sorted(order.lines.mapped("price_subtotal_incl")), [-20, -10])
 
     def _start_with_temporary_validator(self):
         start = self._start_allocated
 
         def reserve(*args):
             # The extension disappears after dispatch, before polling and checkout.
-            with patch.object(type(self.original), "_de_check_money_integrity",
-                              create=True, return_value=None) as validator:
+            with patch.object(type(self.original), "_revolut_preflight_refund",
+                              return_value=None) as validator:
                 result = start(*args)
                 validator.assert_called_once()
                 return result
@@ -563,7 +557,7 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         self._return_lines([1, 0], 900)
         with self._start_with_temporary_validator():
             refund = self._complete_return(900)
-        self.assertEqual(refund.pos_order_id.lines.price_subtotal_incl, -9)
+        self.assertEqual(refund.pos_order_id.lines.price_subtotal_incl, -10)
         self.assertEqual([call.args[0] for call in self.request.call_args_list], ["GET", "POST", "GET"])
 
     def test_adjusted_checkout_replay_and_discount_survive_validator_removal(self):
@@ -571,30 +565,22 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         self._return_lines([1, 1], 800)
         with self._start_with_temporary_validator():
             order = self._complete_return(800, replay=True).pos_order_id
-        self.assertCountEqual(order.lines.mapped("price_subtotal_incl"), [-8, 0])
+        self.assertCountEqual(order.lines.mapped("price_subtotal_incl"), [-9, 1])
         self.assertAlmostEqual(self.session.get_total_discount(), 0)
         self.assertEqual(sum(call.args[0] == "POST" for call in self.request.call_args_list), 1)
 
-    def test_adjusted_return_rejects_mixed_legacy_and_allocated_subtotals(self):
-        self.patch_integrity_check()
-        self._collected_sale([(10, 1), (20, 1), (-3, 1)], 2700)
-        self._return_lines([1, 1, 1], 2700)
-        order = self._complete_return(2700).pos_order_id
-        order._check_revolut_order()
-        # Simulate a partially restored pre-upgrade record. Normal ORM
-        # writes already forbid edits to exposed refund lines.
-        order.lines.flush_recordset()
-        for price in (10, 20, -3):
-            self.env.cr.execute("""
-                UPDATE pos_order_line SET price_subtotal = -price_unit,
-                    price_subtotal_incl = -price_unit
-                WHERE order_id = %s AND price_unit = %s
-            """, (order.id, price))
-            order.lines.invalidate_recordset(["price_subtotal", "price_subtotal_incl"])
-            if price == 10:
-                with self.assertRaisesRegex(UserError, "line totals do not match"):
-                    order._check_revolut_order()
-        order._check_revolut_order()
+    def test_invalid_native_subtotal_stops_refund_before_http(self):
+        self._collected_sale([(10, 1), (-1, 1)], 900)
+        self._return_lines([1, 0], 900)
+        self.payload["amount_total"] = -9
+        self.payload["lines"][0][2]["price_subtotal_incl"] = -8
+        start = self._saved_integrity_refund()
+        self.request.side_effect = AssertionError("Invalid line reached Revolut")
+        result = start()
+        self.assertEqual(result["start_rejected"], "snapshot_invalid")
+        self.assertFalse(result["dispatched"])
+        self.assertIn("line totals do not match", result["message"])
+        self.request.assert_not_called()
 
     def test_global_rounding_up_down_and_uuid_order_conserve_each_partial_return(self):
         self._five_cent_rounding()
@@ -717,17 +703,16 @@ class TestDiscountedRoundedReturns(TestPointOfSaleCommon):
         return native
 
     def test_zero_money_adjustment_reversal_completes_after_goods_refund(self):
-        self.patch_integrity_check()
         for price, quantity in ((-1, 1), (1, -1)):
             with self.subTest(adjustment_price=price, adjustment_quantity=quantity):
                 self._collected_sale([(10, 1), (price, quantity)], 900)
                 self._return_lines([1, 0], 900)
                 refund = self._complete_return(900)
-                self.assertEqual(refund.pos_order_id.lines.price_subtotal_incl, -9)
+                self.assertEqual(refund.pos_order_id.lines.price_subtotal_incl, -10)
                 self.assertTrue(self.original.has_refundable_lines)
                 self._return_lines([0, 1], 0)
                 native = self._complete_zero_return()
-                self.assertEqual(native.lines.price_subtotal_incl, 0)
+                self.assertEqual(native.lines.price_subtotal_incl, 1)
                 self.assertEqual(native.lines.qty, -quantity)
                 self.assertEqual(native.lines.price_unit, price)
                 for line in self.original.lines:

@@ -358,6 +358,24 @@ class PosOrder(models.Model):
             } for line in self.lines],
         }
 
+    def _revolut_preflight_refund(self):
+        """Extensions may raise UserError after native checks on the locked draft."""
+        return True
+
+    def _revolut_check_order_totals(self):
+        self.ensure_one()
+        for line in self.lines:
+            if any(self.currency_id.compare_amounts(line[name], amount)
+                   for name, amount in line._compute_amount_line_all().items()):
+                raise UserError(_("The Revolut order line totals do not match its financial contents."))
+        # Use Odoo's tax engine, including its rounding rules, rather
+        # than trusting client totals or duplicating tax arithmetic.
+        totals = (self.amount_total, self.amount_tax)
+        self._compute_prices()
+        if any(self.currency_id.compare_amounts(before, after) for before, after in
+               zip(totals, (self.amount_total, self.amount_tax))):
+            raise UserError(_("The Revolut order totals do not match its financial contents."))
+
     def _check_revolut_order(self):
         for order in self:
             if order.state in {"paid", "done", "invoiced"} and not order.is_refund:
@@ -385,14 +403,7 @@ class PosOrder(models.Model):
             if exposed or (
                 order.state not in {"draft", "cancel"} and return_source
             ):
-                order._revolut_check_line_subtotals()
-                # Use Odoo's tax engine, including its rounding rules, rather
-                # than trusting client totals or duplicating tax arithmetic.
-                totals = (order.amount_total, order.amount_tax)
-                order._compute_prices()
-                if any(order.currency_id.compare_amounts(before, after) for before, after in
-                       zip(totals, (order.amount_total, order.amount_tax))):
-                    raise UserError(_("The Revolut order totals do not match its financial contents."))
+                order._revolut_check_order_totals()
             values = order._revolut_order_values(
                 bounded=bool(exposed or has_revolut_payment or return_source)
             )
@@ -821,20 +832,6 @@ class PosOrder(models.Model):
             )
             if refunds is None:
                 self._validate_revolut_settlement(effective, existing_order)
-            if (existing_order and order.get("lines") and existing_order._revolut_has_sale_adjustment()
-                    and existing_order._revolut_has_exposure()):
-                # Ignore only a replay of the native gross on a line whose
-                # reserved gross differs. Other edits keep the normal checks.
-                by_id = {line.id: line for line in existing_order.lines}
-                commands = []
-                for command in order["lines"]:
-                    line = by_id.get(command[1]) if command[0] == 1 else None
-                    if line and line._revolut_is_native_gross_replay(command[2].get("price_subtotal_incl")):
-                        values = dict(command[2])
-                        values.pop("price_subtotal_incl")
-                        command = [command[0], command[1], values]
-                    commands.append(command)
-                order = dict(order, lines=commands)
             order_id = super()._process_order(order, existing_order)
             mutation.watch(self.browse(order_id))
             return order_id
@@ -842,24 +839,6 @@ class PosOrder(models.Model):
 
 class PosOrderLine(models.Model):
     _inherit = "pos.order.line"
-
-    def _revolut_is_native_gross_replay(self, gross):
-        if type(gross) not in (int, float) or gross == self.price_subtotal_incl:
-            return False
-        native = self._compute_amount_line_all()["price_subtotal_incl"]
-        return (self.currency_id.compare_amounts(self.price_subtotal_incl, native) != 0
-                and self.currency_id.compare_amounts(gross, native) == 0)
-
-    def _get_discount_amount(self):
-        amount = super()._get_discount_amount()
-        if not self.order_id._revolut_has_sale_adjustment():
-            return amount
-        # The allocated gross includes a separate sale adjustment. Remove
-        # its contribution from Odoo's percentage discount calculation.
-        native = self._compute_amount_line_all()["price_subtotal_incl"]
-        if not self.currency_id.compare_amounts(self.price_subtotal_incl, native):
-            return amount
-        return amount + (self.price_subtotal_incl - native)
 
     # Persist the authorized tax evidence on Odoo 18 as well. Native invoice
     # tax projection is adapted separately at the accounting boundary.
