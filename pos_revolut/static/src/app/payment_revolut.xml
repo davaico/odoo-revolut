@@ -42,6 +42,19 @@
             </t>
         </Dialog>
     </t>
+    <t t-name="pos_revolut.PaymentProgress">
+        <div class="electronic_status">
+            <t t-set="progress" t-value="this.revolutPaymentProgress(line)"/>
+            <t t-if="progress.received">Payment received — verifying payment details</t>
+            <t t-elif="progress.declined">Card declined.</t>
+            <span t-if="progress.checking" class="d-block" role="status">Still checking with Revolut. Do not retry or take cash.</span>
+            <t t-elif="!progress.received">
+                <t t-if="line.payment_status !== 'waitingCard'">Request sent</t>
+                <t t-elif="line.pos_order_id._isRefundOrder()">Refund in process</t>
+                <t t-else="">Waiting for card</t>
+            </t>
+        </div>
+    </t>
     <t t-name="pos_revolut.PaymentScreenPaymentLines" t-inherit="point_of_sale.PaymentScreenPaymentLines" t-inherit-mode="extension">
         <xpath expr="//t[@t-elif=&quot;line.payment_status == 'done'&quot;]/div[hasclass('electronic_status')]" position="replace">
             <div class="electronic_status">
@@ -57,22 +70,10 @@
             <button type="button" class="button send_payment_request btn btn-primary highlight" title="Send Payment Request" t-on-click="() => this.props.sendPaymentRequest(line)">Send</button>
         </xpath>
         <xpath expr="//t[contains(@t-elif, 'waitingCancel')]/div[hasclass('electronic_status')]" position="replace">
-            <div class="electronic_status">
-                <t t-if="line.payment_method_id.use_payment_terminal === 'revolut' and line.uiState.revolutSnapshot?.awaiting_tip_details">Payment received — verifying payment details</t>
-                <span t-elif="line.payment_method_id.use_payment_terminal === 'revolut' and line.amount > 0 and (line.payment_status === 'waitingCancel' or line.uiState.revolutSlowCheck)" role="status">Still checking with Revolut. Do not retry or take cash.</span>
-                <t t-else="">Request sent</t>
-            </div>
+            <t t-call="pos_revolut.PaymentProgress"/>
         </xpath>
         <xpath expr="//t[@t-elif=&quot;line.payment_status == 'waitingCard'&quot;]//div[hasclass('electronic_status')]" position="replace">
-            <div class="electronic_status">
-                <t t-if="line.payment_method_id.use_payment_terminal === 'revolut' and line.uiState.revolutSnapshot?.awaiting_tip_details">
-                    Payment received — verifying payment details
-                    <span t-if="line.uiState.revolutSnapshot.state === 'unresolved'" class="d-block" role="status">Still checking with Revolut. Do not retry or take cash.</span>
-                </t>
-                <span t-elif="line.payment_method_id.use_payment_terminal === 'revolut' and line.amount > 0 and (line.uiState.revolutSlowCheck or line.uiState.revolutSnapshot?.state === 'unresolved')" role="status">Still checking with Revolut. Do not retry or take cash.</span>
-                <t t-elif="line.pos_order_id._isRefundOrder()">Refund in process</t>
-                <t t-else="">Waiting for card</t>
-            </div>
+            <t t-call="pos_revolut.PaymentProgress"/>
         </xpath>
         <xpath expr="//div[hasclass('send_payment_cancel')]" position="replace">
             <button t-if="line.payment_method_id.use_payment_terminal === 'revolut'" type="button"

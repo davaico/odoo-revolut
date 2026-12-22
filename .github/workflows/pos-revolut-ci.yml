@@ -51,6 +51,12 @@ jobs:
             /pos_revolut:TestRevolutPayment.test_safe_retry_retains_attempt_and_deduplicates_start
             /pos_revolut:TestRevolutPaymentObservation.test_cancel_finds_capture_despite_cancelled_intent_without_payment_id
             /pos_revolut:TestRevolutPaymentObservation.test_pending_intent_reports_underlying_decline_on_first_poll
+            /pos_revolut:TestRevolutPaymentObservation.test_active_intent_keeps_negative_payments_reserved_until_final
+            /pos_revolut:TestRevolutPaymentObservation.test_cancelled_order_missing_payments_requires_confirmed_empty_list
+            /pos_revolut:TestRevolutPaymentObservation.test_cancelled_order_payment_list_cannot_hide_a_late_capture
+            /pos_revolut:TestRevolutTerminalTip.test_omitted_order_payments_require_fresh_list_for_tip_verification
+            /pos_revolut:TestRevolutPaymentObservation.test_legacy_decline_with_payment_id_rechecks_conflicting_order
+            /pos_revolut:TestRevolutPaymentObservation.test_final_cancelled_payment_allows_retry_on_matching_pending_order
             /pos_revolut:TestRevolutPaymentObservation.test_failed_intent_stays_locked_until_late_order_capture
             /pos_revolut:TestRevolutPaymentObservation.test_completed_order_cannot_be_released_by_conflicting_decline
             /pos_revolut:TestRevolutPaymentObservation.test_session_conflict_retries_local_writes_without_replaying_cancel

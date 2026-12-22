@@ -20,6 +20,7 @@ from odoo import _, api, fields, models
 from odoo.exceptions import UserError, ValidationError
 
 from .return_allocation import ReturnAllocation
+from .revolut_payment_operation import FINAL_INTENT_STATES, NEGATIVE_PAYMENT_STATES, matches_payment_intent
 from .terminal_tip import ReportPaymentNotFinal
 
 
@@ -307,33 +308,52 @@ class PosPaymentMethod(models.Model):
         snapshot = self._read_revolut_payment(operation_id)
         return self._read_revolut_terminal_tip(operation_id, snapshot)
 
-    def _read_revolut_order_payment(self, operation):
+    def _revolut_order_payments(self, operation, order, *, required=True):
+        # Merchant may omit the array. Only an explicit list can establish
+        # absence before release or support final report verification.
+        payments = order.get("payments")
+        if "payments" not in order:
+            if not required:
+                return []
+            payments = self._revolut_api_request(
+                operation, "GET", f"/api/orders/{operation['order_id']}/payments", response_type=list
+            )
+        if not isinstance(payments, list) or any(
+            not isinstance(payment, dict)
+            or payment.get("order_id", operation["order_id"]) != operation["order_id"]
+            or payment.get("currency", operation["currency_code"]) != operation["currency_code"]
+            for payment in payments
+        ):
+            raise ValueError("Unexpected Revolut order payment")
+        return payments
+
+    def _read_revolut_order_payment(self, operation, *, require_payments=False):
         """Discover the one possible payment on this attempt's dedicated order."""
         order = self._revolut_api_request(
             operation, "GET", f"/api/orders/{operation['order_id']}"
         )
-        payments = order.get("payments", [])
         if (order.get("id") != operation["order_id"] or order.get("type") != "payment"
                 or order.get("currency") != operation["currency_code"]
                 or order.get("location_id") != operation["location_id"]
                 or type(order.get("amount")) is not int
                 or order["amount"] < operation["amount_minor"]
-                or order.get("state") not in ("pending", "processing", "authorised", "completed", "cancelled")
-                or not isinstance(payments, list) or len(payments) > 1):
+                or order.get("state") not in ("pending", "processing", "authorised", "completed", "cancelled")):
             raise ValueError("Ambiguous Revolut order")
+        payments = self._revolut_order_payments(
+            operation, order, required=require_payments or order["state"] != "pending"
+        )
+        if len(payments) > 1:
+            raise ValueError("Ambiguous Revolut order payments")
         if not payments:
-            if (order["amount"] != operation["amount_minor"]
-                    or (order["state"] == "cancelled" and "payments" not in order)):
+            if order["amount"] != operation["amount_minor"]:
                 raise ValueError("Incomplete Revolut order")
             return order["state"], None
         payment = payments[0]
-        if (not isinstance(payment, dict) or not isinstance(payment.get("id"), str)
+        if (not isinstance(payment.get("id"), str)
                 or str(UUID(payment["id"])) != payment["id"]
                 or type(payment.get("amount")) is not int
                 or not operation["amount_minor"] <= payment["amount"] <= 2147483647
                 or order["amount"] not in (operation["amount_minor"], payment["amount"])
-                or payment.get("currency", order["currency"]) != order["currency"]
-                or payment.get("order_id", order["id"]) != order["id"]
                 or not isinstance(payment.get("state"), str)):
             raise ValueError("Invalid Revolut order payment")
         return order["state"], payment
@@ -358,10 +378,10 @@ class PosPaymentMethod(models.Model):
             # Apply both reads together so no observer can see a retry-safe gap.
             order_state, candidate = None, None
             if (intent.get("payment_id") is None and not operation["payment_id"]
-                    and intent.get("id") == operation["payment_intent_id"]
-                    and intent.get("order_id") == operation["order_id"]
-                    and intent.get("state") in ("pending", "processing", "completed", "cancelled", "failed")):
-                order_state, candidate = self._read_revolut_order_payment(operation)
+                    and matches_payment_intent(intent, operation["payment_intent_id"], operation["order_id"])):
+                order_state, candidate = self._read_revolut_order_payment(
+                    operation, require_payments=intent["state"] in FINAL_INTENT_STATES
+                )
             snapshot = self._apply_revolut_observation_owned(operation_id, "intent", {
                 "intent": intent, "order_state": order_state,
                 "order_payment_id": candidate["id"] if candidate else None,
@@ -372,19 +392,19 @@ class PosPaymentMethod(models.Model):
             payment = self._revolut_api_request(
                 operation, "GET", f"/api/payments/{snapshot['payment_id']}"
             )
-            if not intent.get("payment_id") and payment.get("state") in ("declined", "failed", "cancelled"):
-                # When the intent never linked this payment, require consistent
-                # negative evidence even on later polls of the persisted ID.
+            if payment.get("state") in NEGATIVE_PAYMENT_STATES:
+                # A later intent can link an ID after earlier conflicting
+                # capture evidence. Recheck the order on every negative result.
                 if not candidate:
-                    order_state, candidate = self._read_revolut_order_payment(operation)
+                    order_state, candidate = self._read_revolut_order_payment(operation, require_payments=True)
                 if (order_state not in ("pending", "cancelled") or not candidate
                         or candidate["id"] != snapshot["payment_id"]
                         or candidate["state"] != payment["state"]
                         or candidate["amount"] != payment.get("amount")):
                     return self._apply_revolut_observation_owned(operation_id, "interrupted")
-            return self._apply_revolut_observation_owned(
-                operation_id, "payment", payment
-            )
+            return self._apply_revolut_observation_owned(operation_id, "payment", {
+                "payment": payment, "intent_state": intent["state"],
+            })
         except requests.RequestException:
             return self._apply_revolut_observation_owned(operation_id, "interrupted")
         except (ValueError, UserError):
@@ -455,6 +475,8 @@ class PosPaymentMethod(models.Model):
             content = self._revolut_report_request(operation, "GET", f"/api/report-runs/{run_id}/file", csv_file=True)
             report_resource = False
             order = self._revolut_report_request(operation, "GET", f"/api/orders/{operation['order_id']}")
+            if order.get("id") == operation["order_id"]:
+                order["payments"] = self._revolut_order_payments(operation, order)
             evidence = self._revolut_tip_report_evidence(operation, content, order)
             if evidence is None:
                 return self._apply_revolut_observation_owned(operation_id, "tip_report_retire", {"run_id": run_id, "reason": "payment_not_yet_reported"})

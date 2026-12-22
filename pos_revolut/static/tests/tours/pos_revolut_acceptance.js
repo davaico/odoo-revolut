@@ -604,6 +604,16 @@ function revolutCheckoutSteps() {
 registry.category("web_tour.tours").add("pos_revolut_declined_retry", {
     steps: () => [
         ...revolutCheckoutSteps(),
+        {
+            content: "Show the decline while the terminal is active and keep retry blocked",
+            trigger: ".payment-screen .electronic_status:contains('Card declined.'):contains('Still checking with Revolut')",
+            run() {
+                const line = window.posmodel.get_order().payment_ids[0];
+                if (line.uiState.revolutSnapshot.retry_safe || line.payment_status !== "waitingCard") {
+                    throw new Error("An active intent allowed a premature retry");
+                }
+            },
+        },
         { trigger: ".modal:contains('The Revolut payment was declined')" },
         Dialog.confirm(),
         { trigger: ".payment-screen .electronic_status:contains('Payment declined')" },

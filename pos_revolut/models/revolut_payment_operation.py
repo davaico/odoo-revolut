@@ -15,11 +15,20 @@ from .return_allocation import ReturnAllocation
 
 _logger = logging.getLogger(__name__)
 _TIP_EVIDENCE_CURSOR = ContextVar("revolut_tip_evidence_cursor", default=None)
+ACTIVE_INTENT_STATES = ("pending", "processing")
+FINAL_INTENT_STATES = ("completed", "cancelled", "failed")
+NEGATIVE_PAYMENT_STATES = ("declined", "failed", "cancelled")
 _PAYMENT_PENDING_STATES = (
     "pending", "authentication_challenge", "authentication_verified",
     "authorisation_started", "authorisation_passed", "authorised", "capture_started",
     "declining", "cancelling", "failing",
 )
+
+
+def matches_payment_intent(intent, intent_id, order_id):
+    """Check before order discovery and again against the locked attempt."""
+    return (intent.get("id") == intent_id and intent.get("order_id") == order_id
+            and intent.get("state") in ACTIVE_INTENT_STATES + FINAL_INTENT_STATES)
 
 
 @contextmanager
@@ -434,18 +443,13 @@ class PosRevolutPaymentOperation(models.Model):
                 values = {"state": "failed", "provider_state": evidence["reason"]}
         elif kind == "intent":
             intent = evidence["intent"]
-            if (intent.get("id") != self.revolut_payment_intent_id
-                    or intent.get("order_id") != self.revolut_order_id
+            if (not matches_payment_intent(intent, self.revolut_payment_intent_id, self.revolut_order_id)
                     or (self.authorization_id and (
                         type(intent.get("amount")) is not int
                         or intent.get("amount") != self.amount_minor
                         or intent.get("currency") != self.currency_code
                         or intent.get("terminal_id") != self.terminal_id
                     ))
-                    or not isinstance(intent.get("state"), str)
-                    or intent["state"] not in {
-                        "pending", "processing", "completed", "cancelled", "failed"
-                    }
                     or (intent.get("payment_id") is not None and (
                         not isinstance(intent["payment_id"], str) or not intent["payment_id"]
                     ))):
@@ -464,7 +468,7 @@ class PosRevolutPaymentOperation(models.Model):
                     else:
                         values = {"state": "pending", "provider_state": state,
                                   "revolut_payment_id": payment_id}
-                elif state in {"pending", "processing"} and evidence["order_state"] == "pending":
+                elif state in ACTIVE_INTENT_STATES and evidence["order_state"] == "pending":
                     values = {"state": "pending", "provider_state": state}
                 elif state in {"cancelled", "failed"} and evidence["order_state"] == "cancelled":
                     values = {"state": state, "provider_state": state}
@@ -473,7 +477,7 @@ class PosRevolutPaymentOperation(models.Model):
                     # reservations until reconciliation has final evidence.
                     kind = "interrupted"
         elif kind == "payment":
-            payment = evidence
+            payment = evidence["payment"]
             terminal_capture = bool(self.authorization_id and payment.get("state") in {"captured", "completed"})
             # A terminal-selected tip can already be in the authorised gross
             # before capture. Keep observing it without projecting the excess
@@ -508,8 +512,11 @@ class PosRevolutPaymentOperation(models.Model):
                     else:
                         values = {"state": "verified", "provider_state": state,
                                   "verified_at": fields.Datetime.now()}
-                elif state in {"declined", "failed", "cancelled"}:
-                    values = {"state": state, "provider_state": state}
+                elif state in NEGATIVE_PAYMENT_STATES:
+                    # Report the card outcome immediately. An active terminal
+                    # request can still collect money, so keep both reservations.
+                    final = evidence["intent_state"] in FINAL_INTENT_STATES
+                    values = {"state": state if final else "pending", "provider_state": state}
                 elif state in _PAYMENT_PENDING_STATES:
                     # Documented non-final payment states only extend observation;
                     # matching identity, integer amount and currency above remain required.
@@ -557,10 +564,8 @@ class PosRevolutPaymentOperation(models.Model):
     def _recover_legacy_final(self):
         if self.state not in {"declined", "failed", "cancelled"} or self.retry_safe:
             return
-        confirmed = (
-            self.provider_state == self.state and self.revolut_order_id
-            and self.revolut_payment_id
-        )
+        # Legacy failure labels do not establish that the intent closed
+        # and the order agreed. Dispatched attempts need a fresh read.
         pre_dispatch = (
             self.state == "failed"
             and self.provider_state in {"terminal_unavailable", "terminal_check_failed"}
@@ -570,7 +575,7 @@ class PosRevolutPaymentOperation(models.Model):
                 [("operation_id", "=", self.id)], limit=1
             )
         )
-        if confirmed or pre_dispatch:
+        if pre_dispatch:
             self.sudo().write({"retry_safe": True, "blocking_order_key": False,
                                "blocking_terminal_key": False,
                                "next_reconcile_at": False, "reconcile_failures": 0})
