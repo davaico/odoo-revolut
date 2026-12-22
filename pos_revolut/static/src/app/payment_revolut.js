@@ -1028,12 +1028,22 @@ patch(PaymentScreen.prototype, {
     },
 
     async deletePaymentLine(uuid) {
-        const line = this.paymentLines.find((payment) => payment.uuid === uuid);
         const order = this.currentOrder;
-        const actions = paymentActions(line);
-        if (!actions.canDelete &&
-            (!actions.shouldCancelBeforeDelete || !await this.sendPaymentCancel(line, { remove: false }))) {
+        const line = order && this.paymentLines.find((payment) => payment.uuid === uuid);
+        // A queued × can arrive after Cancel already retired this line.
+        if (!line) {
             return;
+        }
+        const actions = paymentActions(line);
+        if (!actions.canDelete) {
+            if (!actions.shouldCancelBeforeDelete || !await this.sendPaymentCancel(line, { remove: false })) {
+                return;
+            }
+            // Native deletion resolves the UUID again. Never target a replacement
+            // line or a different checkout after the asynchronous cancellation.
+            if (this.currentOrder !== order || !this.paymentLines.includes(line) || !paymentActions(line).canDelete) {
+                return;
+            }
         }
         if (isRevolut(line) && !isRevolutRefund(line) && Number.isInteger(line.id)) {
             // Require durable server retirement before hiding a saved tender.

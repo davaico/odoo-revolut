@@ -307,11 +307,44 @@ class PosPaymentMethod(models.Model):
         snapshot = self._read_revolut_payment(operation_id)
         return self._read_revolut_terminal_tip(operation_id, snapshot)
 
+    def _read_revolut_order_payment(self, operation):
+        """Discover the one possible payment on this attempt's dedicated order."""
+        order = self._revolut_api_request(
+            operation, "GET", f"/api/orders/{operation['order_id']}"
+        )
+        payments = order.get("payments", [])
+        if (order.get("id") != operation["order_id"] or order.get("type") != "payment"
+                or order.get("currency") != operation["currency_code"]
+                or order.get("location_id") != operation["location_id"]
+                or type(order.get("amount")) is not int
+                or order["amount"] < operation["amount_minor"]
+                or order.get("state") not in ("pending", "processing", "authorised", "completed", "cancelled")
+                or not isinstance(payments, list) or len(payments) > 1):
+            raise ValueError("Ambiguous Revolut order")
+        if not payments:
+            if (order["amount"] != operation["amount_minor"]
+                    or (order["state"] == "cancelled" and "payments" not in order)):
+                raise ValueError("Incomplete Revolut order")
+            return order["state"], None
+        payment = payments[0]
+        if (not isinstance(payment, dict) or not isinstance(payment.get("id"), str)
+                or str(UUID(payment["id"])) != payment["id"]
+                or type(payment.get("amount")) is not int
+                or not operation["amount_minor"] <= payment["amount"] <= 2147483647
+                or order["amount"] not in (operation["amount_minor"], payment["amount"])
+                or payment.get("currency", order["currency"]) != order["currency"]
+                or payment.get("order_id", order["id"]) != order["id"]
+                or not isinstance(payment.get("state"), str)):
+            raise ValueError("Invalid Revolut order payment")
+        return order["state"], payment
+
     def _read_revolut_payment(self, operation_id):
         operation = self._read_revolut_operation_owned(operation_id)
-        snapshot = self._apply_revolut_observation_owned(operation_id, "legacy_final")
-        if snapshot["state"] == "verified" or snapshot["retry_safe"]:
-            return snapshot
+        # Ordinary polls need no session/order write locks for legacy recovery.
+        if operation["state"] in ("failed", "cancelled", "declined"):
+            snapshot = self._apply_revolut_observation_owned(operation_id, "legacy_final")
+            if snapshot["retry_safe"]:
+                return snapshot
         if not operation["payment_intent_id"] or not operation["order_id"]:
             return self._apply_revolut_observation_owned(
                 operation_id, "references_unavailable"
@@ -321,26 +354,34 @@ class PosPaymentMethod(models.Model):
                 operation, "GET",
                 f"/api/payment-intents/{operation['payment_intent_id']}",
             )
-            snapshot = self._apply_revolut_observation_owned(
-                operation_id, "intent", intent
-            )
-            if snapshot["state"] in {"verified", "unresolved"} or snapshot["retry_safe"]:
-                # An invalid intent must not be overridden by a later payment
-                # read using a reference retained from an earlier observation.
-                return snapshot
-            if (intent.get("state") in ("cancelled", "failed")
-                    and not intent.get("payment_id")
-                    and not operation["payment_id"]):
-                # Another poll may have stored a payment while this intent GET
-                # was in flight. Its result is authoritative only after a
-                # fresh payment read; leave that to the next poll.
-                return snapshot
-            if not snapshot["payment_id"]:
+            # A stale intent can omit a payment already visible on the order.
+            # Apply both reads together so no observer can see a retry-safe gap.
+            order_state, candidate = None, None
+            if (intent.get("payment_id") is None and not operation["payment_id"]
+                    and intent.get("id") == operation["payment_intent_id"]
+                    and intent.get("order_id") == operation["order_id"]
+                    and intent.get("state") in ("pending", "processing", "completed", "cancelled", "failed")):
+                order_state, candidate = self._read_revolut_order_payment(operation)
+            snapshot = self._apply_revolut_observation_owned(operation_id, "intent", {
+                "intent": intent, "order_state": order_state,
+                "order_payment_id": candidate["id"] if candidate else None,
+            })
+            if snapshot["state"] != "pending" or not snapshot["payment_id"]:
                 return snapshot
             operation = self._read_revolut_operation_owned(operation_id)
             payment = self._revolut_api_request(
                 operation, "GET", f"/api/payments/{snapshot['payment_id']}"
             )
+            if not intent.get("payment_id") and payment.get("state") in ("declined", "failed", "cancelled"):
+                # When the intent never linked this payment, require consistent
+                # negative evidence even on later polls of the persisted ID.
+                if not candidate:
+                    order_state, candidate = self._read_revolut_order_payment(operation)
+                if (order_state not in ("pending", "cancelled") or not candidate
+                        or candidate["id"] != snapshot["payment_id"]
+                        or candidate["state"] != payment["state"]
+                        or candidate["amount"] != payment.get("amount")):
+                    return self._apply_revolut_observation_owned(operation_id, "interrupted")
             return self._apply_revolut_observation_owned(
                 operation_id, "payment", payment
             )

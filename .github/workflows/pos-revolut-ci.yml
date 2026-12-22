@@ -49,6 +49,12 @@ jobs:
             /pos_revolut:TestRevolutPayment.test_foreground_timeout_stays_unresolved
             /pos_revolut:TestRevolutPayment.test_lost_create_response_is_interrupted_and_blocks_retry
             /pos_revolut:TestRevolutPayment.test_safe_retry_retains_attempt_and_deduplicates_start
+            /pos_revolut:TestRevolutPaymentObservation.test_cancel_finds_capture_despite_cancelled_intent_without_payment_id
+            /pos_revolut:TestRevolutPaymentObservation.test_pending_intent_reports_underlying_decline_on_first_poll
+            /pos_revolut:TestRevolutPaymentObservation.test_failed_intent_stays_locked_until_late_order_capture
+            /pos_revolut:TestRevolutPaymentObservation.test_completed_order_cannot_be_released_by_conflicting_decline
+            /pos_revolut:TestRevolutPaymentObservation.test_session_conflict_retries_local_writes_without_replaying_cancel
+            /pos_revolut:TestRevolutOrderSettlement.test_unresolved_operation_blocks_payment_method_substitution
             /pos_revolut:TestRevolutOrderSettlement.test_verified_payment_settles_once_and_stores_references
             /pos_revolut:TestRevolutOrderSettlement.test_unsuccessful_attempts_cannot_settle_a_sale
             /pos_revolut:TestRevolutRefund.test_full_refund_requires_verified_completion

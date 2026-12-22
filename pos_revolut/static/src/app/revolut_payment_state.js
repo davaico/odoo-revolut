@@ -1,5 +1,7 @@
 const POLL_INTERVAL_MS = 1000;
 const PAYMENT_TIMEOUT_MS = 60000;
+const SLOW_CHECK_MS = 2500;
+const DATABASE_CONFLICTS = new Set(["psycopg2.errors.SerializationFailure", "psycopg2.errors.DeadlockDetected"]);
 const FINAL_FAILURE_STATES = new Set(["declined", "failed", "cancelled", "unresolved"]);
 const TERMINAL_FAILURE_STATES = new Set(["terminal_unavailable", "terminal_check_failed"]);
 
@@ -149,6 +151,7 @@ export function restorePaymentLine(line) {
     const started = isRevolut(line) && (financialStartMayHaveOccurred(line) ||
         (line.uiState.revolutUndispatched !== true && line.get_payment_status() === "waiting"));
     line.uiState.revolutStarting = false;
+    line.uiState.revolutSlowCheck = false;
     line.uiState.revolutDiscovering = false;
     if (started) {
         line.uiState.revolutStarted = true;
@@ -617,7 +620,7 @@ export class RevolutPaymentState {
                 line.uiState.revolutMessage = false;
                 line.uiState.revolutStarting = true;
                 try {
-                    result = await this.clock.before(this.adapter.call(
+                    result = await this.waitForPayment(line, this.adapter.call(
                         refund ? "revolut_start_refund" : "revolut_start_payment",
                         [[this.methodId], this.sessionId, order.uuid, line.uuid,
                             line.amount, this.currencyId,
@@ -670,7 +673,7 @@ export class RevolutPaymentState {
             } else if (!canCompleteRevolutTender(line, result) && !result.retry_safe) {
                 line.uiState.revolutDiscovering = false;
                 line.uiState.revolutOperationId = result.operation_id;
-                result = await this.clock.before(this.operationCall(pollMethod, order, line), deadline);
+                result = await this.operationCall(pollMethod, order, line, deadline);
             }
             line.uiState.revolutDiscovering = false;
             this.remember(line, result);
@@ -682,19 +685,23 @@ export class RevolutPaymentState {
                 if (canCompleteRevolutTender(line, result)) {
                     return await this.setVerified(line);
                 }
-                const deferredObservation = !refund && result.state === "unresolved" &&
-                    result.observation_deferred === true;
-                if (FINAL_FAILURE_STATES.has(result.state) && !deferredObservation) {
+                // A failed read can be retried on the original operation.
+                // Invalid evidence and missing references require explicit review.
+                const keepChecking = !refund && result.state === "unresolved" &&
+                    (result.observation_deferred === true ||
+                        (result.local_outcome === "interrupted" && result.order_id && result.payment_intent_id));
+                if (FINAL_FAILURE_STATES.has(result.state) && !keepChecking) {
                     this.showError(line, result.local_outcome || result.state, checkOnly);
                     return false;
                 }
                 line.set_payment_status("waitingCard");
                 await this.clock.before(this.clock.wait(POLL_INTERVAL_MS), deadline);
+                if (this.clock.now() >= deadline) {
+                    throw new ForegroundTimeout();
+                }
                 // Cancel can finish while the poll timer is asleep.
                 if (!owner.cancellation && !isConfirmedCancellation(line) && !canCompleteRevolutTender(line)) {
-                    this.remember(line, await this.clock.before(
-                        this.operationCall(pollMethod, order, line), deadline
-                    ));
+                    this.remember(line, await this.operationCall(pollMethod, order, line, deadline));
                 }
             }
             throw new ForegroundTimeout();
@@ -847,10 +854,46 @@ export class RevolutPaymentState {
         return removal;
     }
 
-    operationCall(method, order, line) {
-        return this.adapter.call(method, [
-            [this.methodId], line.uiState.revolutOperationId, order.uuid, line.uuid,
-        ]);
+    async waitForPayment(line, promise, deadline) {
+        if (isRevolutRefund(line)) {
+            return this.clock.before(promise, deadline);
+        }
+        let active = true;
+        this.clock.wait(SLOW_CHECK_MS).then(() => {
+            if (active) {
+                line.uiState.revolutSlowCheck = true;
+            }
+        });
+        try {
+            return await this.clock.before(promise, deadline);
+        } finally {
+            active = false;
+            line.uiState.revolutSlowCheck = false;
+        }
+    }
+
+    async operationCall(method, order, line, deadline = this.clock.now() + PAYMENT_TIMEOUT_MS) {
+        const operationId = line.uiState.revolutOperationId;
+        const args = [[this.methodId], operationId, order.uuid, line.uuid];
+        // Retry only an existing sale's observation or timeout marker. The
+        // server fences cancellation dispatch. Never repeat a financial start.
+        const retryable = ["revolut_poll_payment", "revolut_cancel_payment", "revolut_mark_timeout"].includes(method);
+        for (let attempt = 1; ; attempt++) {
+            try {
+                const pending = this.adapter.call(method, args);
+                return method === "revolut_poll_payment"
+                    ? await this.waitForPayment(line, pending, deadline)
+                    : await this.clock.before(pending, deadline);
+            } catch (error) {
+                if (!retryable || !DATABASE_CONFLICTS.has(error?.data?.name) || attempt >= 3) {
+                    throw error;
+                }
+                await this.clock.before(this.clock.wait(250 * attempt), deadline);
+                if (this.clock.now() >= deadline || line.uiState.revolutOperationId !== operationId) {
+                    throw error;
+                }
+            }
+        }
     }
 
     remember(line, result) {
@@ -867,6 +910,11 @@ export class RevolutPaymentState {
         line.uiState.revolutRecoveredUnstarted = false;
         line.uiState.revolutRecoveredRetired = false;
         line.uiState.revolutRecoveryRequired = false;
+        // A negative label alone is insufficient to tell staff to retry.
+        if (!isRevolutRefund(line) && result.retry_safe !== true &&
+            ["cancelled", "failed", "declined"].includes(result.state)) {
+            result = { ...result, state: "unresolved" };
+        }
         line.uiState.revolutSnapshot = result;
         line.uiState.revolutOperationId = result.operation_id;
         line.uiState.revolutStarted = true;
@@ -966,9 +1014,7 @@ export class RevolutPaymentState {
                 if (this.clock.now() >= deadline) {
                     throw new ForegroundTimeout();
                 }
-                this.remember(line, await this.clock.before(
-                    this.operationCall("revolut_cancel_payment", order, line), deadline
-                ));
+                this.remember(line, await this.operationCall("revolut_cancel_payment", order, line, deadline));
                 result = line.uiState.revolutSnapshot;
                 if (result.state === "verified" || result.retry_safe === true ||
                     result.observation_deferred !== true) {

@@ -57,7 +57,7 @@ class PosRevolutPaymentOperation(models.Model):
             operation.support_explanation = explanation
 
     @api.depends(
-        "state", "provider_state", "local_outcome",
+        "state", "provider_state", "local_outcome", "retry_safe",
         "revolut_order_id", "revolut_payment_intent_id", "credential_id",
     )
     def _compute_sanitized_error(self):
@@ -76,7 +76,7 @@ class PosRevolutPaymentOperation(models.Model):
                 message = _("Provider communication interrupted.")
             elif operation.local_outcome == "timed_out":
                 message = _("POS waiting limit expired.")
-            elif operation.provider_state in provider_messages:
+            elif operation.retry_safe and operation.provider_state in provider_messages:
                 message = provider_messages[operation.provider_state]
             elif not operation.revolut_order_id:
                 message = _("Revolut order reference is missing.")

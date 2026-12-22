@@ -6,6 +6,7 @@ import * as ProductScreen from "@point_of_sale/../tests/tours/utils/product_scre
 import * as ReceiptScreen from "@pos_revolut/../tests/tours/receipt_screen_util";
 import { refresh } from "@point_of_sale/../tests/tours/utils/common";
 import { registry } from "@web/core/registry";
+import { interruptedCheck } from "./payment_check_util";
 import { reopenRevolutOrder } from "./recovery_order_util";
 
 const PAYMENT_REFERENCE = "2c2f3842-c34d-4cc3-a0fc-9ae40b04dfbf";
@@ -519,8 +520,7 @@ registry.category("web_tour.tours").add("pos_revolut_reload_late_success", {
         ProductScreen.addOrderline("Desk Pad"),
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Revolut"),
-        { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-        Dialog.confirm(),
+        ...interruptedCheck("60-second Revolut waiting limit expired"),
         {
             trigger: ".payment-screen",
             run() { sessionStorage.setItem("revolutLateSuccessOrder", window.posmodel.get_order().uuid); },
@@ -689,16 +689,11 @@ for (const [outcome, feedback, status] of [
 registry.category("web_tour.tours").add("pos_revolut_interrupted", {
     steps: () => [
         ...revolutCheckoutSteps(),
-        { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-        Dialog.confirm(),
+        ...interruptedCheck("60-second Revolut waiting limit expired"),
         focusPaymentControl(".payment-screen .send_payment_request:contains('Check status')"),
         { trigger: ".payment-screen", run: "press Enter" },
-        {
-            content: "Repeated status checks explain the current uncertainty without sending another charge",
-            trigger: ".modal:contains('Communication with Revolut was interrupted')",
-        },
-        Dialog.confirm(),
-        { trigger: ".payment-screen .electronic_status:contains('Communication interrupted')" },
+        ...interruptedCheck("ask a manager to open Revolut Reconciliation"),
+        { trigger: ".payment-screen .electronic_status:contains('Waiting limit expired')" },
         PaymentScreen.clickNumpad("9"),
         PaymentScreen.selectedPaymentlineHas("Revolut", "12.34"),
         PaymentScreen.clickPaymentlineDelButton("Revolut", "12.34"),

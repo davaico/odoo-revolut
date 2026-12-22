@@ -14,6 +14,7 @@ from odoo import SUPERUSER_ID, Command, api
 from odoo.tools import mute_logger
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 
+from ..models.return_allocation import ReturnAllocation
 from .authorization_fixtures import financial_posts, install_zero_reports, native_products, zero_report_response
 from .test_revolut_retry_concurrency import TestRevolutRetryConcurrency
 
@@ -94,6 +95,161 @@ class TestRevolutPaymentObservation(TransactionCase):
                                                 side_effect=own_operations):
                 model._cron_reconcile_payments(1)
             cursor.commit()
+
+    def _mock_unlinked_intent(self, intent_state, payments, *, state="completed",
+                              payment_state="captured", **changes):
+        self.request.revolut_order_evidence = False
+
+        def http(method, url, **kwargs):
+            self.assertEqual(method, "GET")
+            if url.endswith(f"/api/payment-intents/{self.provider_intent}"):
+                return self._intent(intent_state)
+            if url.endswith(f"/api/orders/{self.provider_order}"):
+                return self._response({
+                    "id": self.provider_order, "location_id": self.location_id,
+                    "type": "payment", "currency": self.currency_code, "amount": 1234,
+                    "state": state, "payments": payments, **changes,
+                })
+            self.assertTrue(url.endswith(f"/api/payments/{self.provider_payment}"))
+            return self._response({
+                "id": self.provider_payment, "order_id": self.provider_order,
+                "amount": 1234, "currency": self.currency_code, "state": payment_state,
+            })
+
+        self.request.side_effect = http
+
+    def test_cancel_finds_capture_despite_cancelled_intent_without_payment_id(self):
+        started = self._pending()
+        self._mock_unlinked_intent("cancelled", [
+            {"id": self.provider_payment, "state": "captured", "amount": 1234},
+        ])
+        result = self._rpc("revolut_cancel_payment", started["operation_id"],
+                           self.order_uuid, self.line_uuid)
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["payment_id"], self.provider_payment)
+        self.assertFalse(result["retry_safe"])
+        self.assertEqual(len(self._provider_reads("/api/payments/")), 1)
+        self.assertEqual(financial_posts(self.request), [])
+
+    def test_legacy_cancelled_intent_with_no_payment_must_recheck_order(self):
+        started = self._pending()
+        with self.registry.cursor() as cursor:
+            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env["pos.revolut.payment.operation"].browse(started["operation_id"]).write({
+                "state": "cancelled", "provider_state": "cancelled", "retry_safe": False,
+            })
+            cursor.commit()
+        self._mock_unlinked_intent("cancelled", [], state="pending")
+        result = self._poll(started)
+        self.assertEqual(result["state"], "unresolved")
+        self.assertFalse(result["retry_safe"])
+        self.assertEqual(len(self._provider_reads("/api/orders/")), 1)
+
+    def test_pending_intent_reports_underlying_decline_on_first_poll(self):
+        started = self._pending()
+        self._mock_unlinked_intent("pending", [
+            {"id": self.provider_payment, "state": "declined", "amount": 1234},
+        ], state="pending", payment_state="declined")
+        result = self._poll(started)
+        self.assertEqual(result["state"], "declined")
+        self.assertTrue(result["retry_safe"])
+        self.assertEqual(result["payment_id"], self.provider_payment)
+        self.assertEqual(len(self._provider_reads("/api/payments/")), 1)
+
+    def test_failed_intent_stays_locked_until_late_order_capture(self):
+        started = self._pending()
+        self._controlled_clock()
+        payment = {"id": self.provider_payment, "state": "completed", "amount": 1234}
+        for payments, changes in (
+            ([], {"state": "pending"}), ([], {}), (None, {}),
+            ([payment, payment], {}), ([payment], {"currency": "XXX"}),
+            ([payment], {"location_id": str(uuid4())}), ([payment], {"id": str(uuid4())}),
+            ([payment], {"amount": 1}), ([payment], {"type": "refund"}),
+            ([{**payment, "amount": 1}], {}),
+        ):
+            with self.subTest(payments=payments, changes=changes):
+                self._mock_unlinked_intent("failed", payments, **changes)
+                result = self._poll(started)
+                self.assertEqual(result["state"], "unresolved")
+                self.assertFalse(result["retry_safe"])
+                self.assertFalse(result["payment_id"])
+                locks = self._operation_values(started["operation_id"], [
+                    "blocking_order_key", "blocking_terminal_key", "next_reconcile_at",
+                ])
+                self.assertTrue(all(locks.values()))
+                self._advance(1)
+        self.assertEqual(len(self._provider_reads("/api/payments/")), 0)
+        self._mock_unlinked_intent("failed", [payment])
+        self.assertEqual(self._poll(started)["state"], "verified")
+        self.assertEqual(financial_posts(self.request), [])
+
+    def test_completed_order_cannot_be_released_by_conflicting_decline(self):
+        started = self._pending()
+        self._controlled_clock()
+        self._mock_unlinked_intent("processing", [
+            {"id": self.provider_payment, "state": "captured", "amount": 1234},
+        ], payment_state="declined")
+        for _ in range(2):
+            result = self._poll(started)
+            self.assertEqual(result["state"], "unresolved")
+            self.assertFalse(result["retry_safe"])
+            self._advance(1)
+
+    def test_session_conflict_retries_local_writes_without_replaying_cancel(self):
+        started = self._pending()
+        self._controlled_clock()
+        self.request.revolut_order_evidence = False
+        args = (started["operation_id"], self.order_uuid, self.line_uuid)
+        conflicts = []
+        acquire = ReturnAllocation.acquire_payment_observation
+
+        def contend(allocation, operation):
+            # Invalidate the owned transaction's repeatable-read snapshot once
+            # per phase, including immediately after the financial POST.
+            if not conflicts and (phase != "revolut_cancel_payment" or financial_posts(self.request)):
+                cursor = allocation.env.cr
+                cursor.execute("SELECT id FROM pos_session WHERE id = %s", [self.session_id])
+                with self.registry.cursor() as other:
+                    other.execute("UPDATE pos_session SET write_date = write_date WHERE id = %s",
+                                  [self.session_id])
+                    other.commit()
+                try:
+                    return acquire(allocation, operation)
+                except SerializationFailure:
+                    conflicts.append(cursor)
+                    raise
+            return acquire(allocation, operation)
+
+        def http(method, url, **kwargs):
+            if method == "POST":
+                self.assertTrue(url.endswith("/cancel"))
+                return self._response({})
+            if "/api/payment-intents/" in url:
+                return self._intent("cancelled" if financial_posts(self.request) else "pending")
+            self.assertTrue(url.endswith(f"/api/orders/{self.provider_order}"))
+            return self._response({
+                "id": self.provider_order, "location_id": self.location_id,
+                "type": "payment", "currency": self.currency_code, "amount": 1234,
+                "state": "pending", "payments": [],
+            })
+
+        self.request.side_effect = http
+        for phase in ("revolut_poll_payment", "revolut_mark_timeout", "revolut_cancel_payment"):
+            conflicts.clear()
+            with patch.object(ReturnAllocation, "acquire_payment_observation", contend), mute_logger("odoo.sql_db"):
+                result = self._rpc(phase, *args)
+            self.assertEqual(len(conflicts), 1)
+            self.assertTrue(conflicts[0].closed)
+            self.assertFalse(result["retry_safe"])
+            self.assertEqual(result["state"], "pending" if phase == "revolut_poll_payment" else "unresolved")
+            self._advance(1)
+        self.assertEqual(len(financial_posts(self.request)), 1)
+        self.assertEqual(len(self._provider_reads("/api/payment-intents/")), 3)
+        self._mock_unlinked_intent("cancelled", [
+            {"id": self.provider_payment, "state": "captured", "amount": 1234},
+        ])
+        self.assertEqual(self._poll(started)["state"], "verified")
+        self.assertEqual(len(financial_posts(self.request)), 1)
 
     def test_four_cashier_tabs_cron_and_cancel_share_held_observation(self):
         started = self._pending()
@@ -705,12 +861,12 @@ class TestRevolutPaymentObservation(TransactionCase):
         result = self._rpc("revolut_cancel_payment", *args)
         self.assertEqual(result["state"], "unresolved")
         self.assertFalse(result["retry_safe"])
-        self.assertEqual(len(self.request.call_args_list), 2,
+        self.assertEqual(len(self.request.call_args_list), 3,
                          "Retry-After must defer the immediate recovery GET")
         self.assertEqual(len(financial_posts(self.request)), 1)
         self._advance(1)
         self._rpc("revolut_cancel_payment", *args)
-        self.assertEqual(len(self.request.call_args_list), 2)
+        self.assertEqual(len(self.request.call_args_list), 3)
         self._advance(1)
         self.request.side_effect = self._success_http
         recovered = self._rpc("revolut_cancel_payment", *args)

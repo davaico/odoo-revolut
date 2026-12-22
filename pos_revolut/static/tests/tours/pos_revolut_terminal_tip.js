@@ -7,6 +7,7 @@ import * as ReceiptScreen from "@pos_revolut/../tests/tours/receipt_screen_util"
 import * as TicketScreen from "@point_of_sale/../tests/tours/utils/ticket_screen_util";
 import { refresh } from "@point_of_sale/../tests/tours/utils/common";
 import { registry } from "@web/core/registry";
+import { interruptedCheck } from "./payment_check_util";
 import { reopenRevolutOrder } from "@pos_revolut/../tests/tours/recovery_order_util";
 
 const IDENTITY_KEY = "revolutTerminalTipIdentity";
@@ -222,8 +223,7 @@ registry.category("web_tour.tours").add("pos_revolut_terminal_tip_report_reload"
             trigger: ".payment-screen .electronic_status:contains('Payment received'):contains('verifying payment details')",
             run() { assertWaiting(); },
         },
-        { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-        Dialog.confirm(),
+        ...interruptedCheck("60-second Revolut waiting limit expired", { captured: true }),
         {
             content: "The original captured payment remains unpaid and reserved after report interruption",
             trigger: ".payment-screen .send_payment_request:contains('Check status')",

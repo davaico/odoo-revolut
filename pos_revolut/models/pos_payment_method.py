@@ -4,7 +4,7 @@ from uuid import UUID
 
 import requests
 from psycopg2 import IntegrityError
-from psycopg2.errors import SerializationFailure
+from psycopg2.errors import DeadlockDetected, SerializationFailure
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
@@ -597,7 +597,7 @@ class PosPaymentMethod(models.Model):
                             "create_intent": "dispatching_intent",
                         }[action]})
                     cursor.commit()
-                except SerializationFailure:
+                except (SerializationFailure, DeadlockDetected):
                     cursor.rollback()
                     continue
             return True

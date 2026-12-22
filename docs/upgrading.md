@@ -1,5 +1,7 @@
 # Upgrade POS Revolut on Odoo 18
 
+For the payment recovery fix in `18.0.1.0.19`, upgrade the addon, restart all workers and reload POS assets on every register before taking payments. Keep the existing Merchant credentials and payment reconciliation job active. Review previously closed discrepancies against Merchant records separately. This upgrade does not reopen historical attempts, adjust cash or issue refunds.
+
 For the refund checkout update, upgrade `pos_revolut` and reload the POS in each open register. Keep the original credentials and the scheduled refund reconciliation job active so Odoo can follow pending refunds after closing.
 
 Version `18.0.1.0.13` queues a status check for older unresolved refunds that retain a Revolut processing reference and a timeout or interruption. A saved return becomes eligible for closing once Revolut confirms the refund is processing or completed. Odoo checks the existing refund reference without submitting another refund.

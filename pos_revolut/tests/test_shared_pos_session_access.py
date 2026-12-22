@@ -82,6 +82,10 @@ class TestSharedPosSessionAccess(TransactionCase):
         elif verb == 'POST' and url.endswith('/cancel'):
             self.cancelled = True
             payload = {}
+        elif verb == 'GET' and url.endswith(f'/api/orders/{self.order_reference}'):
+            payload = {'id': self.order_reference, 'type': 'payment', 'payments': [],
+                'state': 'cancelled' if self.cancelled else 'pending', 'amount': 1234,
+                'currency': self.session.currency_id.name, 'location_id': self.method.revolut_location_id}
         elif verb == 'GET' and url.endswith(f'/api/payment-intents/{self.intent_reference}'):
             payload = {'id': self.intent_reference, 'order_id': self.order_reference,
                 'state': 'cancelled' if self.cancelled else 'pending', 'amount': 1234,

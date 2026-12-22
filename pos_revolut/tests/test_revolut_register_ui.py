@@ -71,6 +71,7 @@ class TestRevolutRegisterManagerUi(TestPointOfSaleHttpCommon):
             if verb == "GET" and url.endswith(f"/api/orders/{self.ORDER_ID}"):
                 return response({
                     "id": self.ORDER_ID, "amount": 1234,
+                    "type": "payment", "state": "pending", "payments": [],
                     "currency": config.currency_id.name, "location_id": self.LOCATION_ID,
                     "metadata": {"pos_order_uuid": self.ORDER_UUID,
                                  "pos_payment_line_uuid": line_uuid},

@@ -27,12 +27,19 @@ response.json.return_value = {
     "state": "pending", "amount": pending.amount_minor, "currency": pending.currency_code,
     "terminal_id": pending.terminal_id,
 }
-with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request", return_value=response) as provider:
+order_response = Mock(status_code=200)
+order_response.json.return_value = {
+    "id": pending.revolut_order_id, "type": "payment", "payments": [], "state": "pending",
+    "amount": pending.amount_minor, "currency": pending.currency_code, "location_id": pending.location_id,
+}
+with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+           side_effect=[response, order_response]) as provider:
     observed = method.revolut_poll_payment(pending.id, pending.order_uuid, pending.payment_line_uuid)
     assert observed["state"] == "pending", observed
-    assert provider.call_count == 1
-    assert provider.call_args.args[0] == "GET"
-    assert provider.call_args.kwargs["headers"]["Authorization"] == "Bearer test-only-not-a-credential"
+    assert provider.call_count == 2
+    for call in provider.call_args_list:
+        assert call.args[0] == "GET"
+        assert call.kwargs["headers"]["Authorization"] == "Bearer test-only-not-a-credential"
 response.json.return_value = {
     "id": refund.revolut_order_id, "type": "refund",
     "related_order_id": refund.original_operation_id.revolut_order_id,
