@@ -1616,6 +1616,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         line_uuid = str(uuid4())
         order = self.env["pos.order"].create({
             "session_id": session.id, "uuid": str(uuid4()), "state": "draft",
+            "pos_reference": "Order 00001-001-0001",
             "pricelist_id": self.main_pos_config.pricelist_id.id,
             "amount_total": 2, "amount_tax": 0, "amount_paid": 0, "amount_return": 0,
             "lines": [Command.create({
