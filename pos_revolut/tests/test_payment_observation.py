@@ -660,6 +660,45 @@ class TestRevolutPaymentObservation(TransactionCase):
         self.assertEqual(final["next_check_seconds"], 0)
         self.assertEqual(self.request.call_count, calls)
 
+    def test_provisional_payment_detail_timeouts_back_off_until_recovery(self):
+        started = self._pending()
+        self._controlled_clock()
+        self.enterContext(patch("odoo.fields.Datetime.now", side_effect=lambda: self.observation_time))
+        self._mock_order_evidence("processing", [
+            {"id": self.provider_payment, "state": "authorisation_started", "amount": 1234},
+        ], state="pending")
+        read = self.request.side_effect
+
+        def http(method, url, **kwargs):
+            if method == "GET" and url.endswith(f"/api/payments/{self.provider_payment}"):
+                raise requests.Timeout()
+            return read(method, url, **kwargs)
+
+        self.request.side_effect = http
+        names = ["provisional_payment_id", "reconcile_failures", "next_reconcile_at"]
+        for failures, delay in enumerate((60, 120, 240, 480), start=1):
+            result = self._poll(started)
+            self.assertEqual(result["state"], "unresolved")
+            self.assertEqual(result["local_outcome"], "interrupted")
+            self.assertFalse(result["payment_id"])
+            self._assert_collection_blocked(result)
+            values = self._operation_values(started["operation_id"], names)
+            self.assertEqual(values["provisional_payment_id"], self.provider_payment)
+            self.assertEqual(values["reconcile_failures"], failures)
+            self.assertEqual(values["next_reconcile_at"], self.observation_time + timedelta(seconds=delay))
+            self._advance(delay)
+
+        self.request.side_effect = self._success_http
+        recovered = self._poll(started)
+        self.assertEqual(recovered["state"], "verified")
+        self.assertEqual(recovered["payment_id"], self.provider_payment)
+        values = self._operation_values(started["operation_id"], names)
+        self.assertFalse(values["provisional_payment_id"])
+        self.assertEqual(values["reconcile_failures"], 0)
+        self.assertFalse(values["next_reconcile_at"])
+        self.assertEqual(len(self._provider_reads(f"/api/payments/{self.provider_payment}")), 5)
+        self.assertEqual(financial_posts(self.request), [])
+
     def test_retry_after_defers_without_http_and_recovers_late_capture(self):
         started = self._pending()
         self._controlled_clock()

@@ -69,6 +69,7 @@ jobs:
             /pos_revolut:TestRevolutPaymentObservation.test_completed_order_survives_lost_payment_list_and_empty_cancel
             /pos_revolut:TestRevolutPaymentObservation.test_tipped_decline_needs_exact_order_and_detail_amounts
             /pos_revolut:TestRevolutPaymentObservation.test_pending_intent_cannot_cancel_while_payment_is_still_processing
+            /pos_revolut:TestRevolutPaymentObservation.test_provisional_payment_detail_timeouts_back_off_until_recovery
             /pos_revolut:TestRevolutPaymentObservation.test_session_conflict_retries_local_writes_without_replaying_cancel
             /pos_revolut:TestRevolutOrderSettlement.test_unresolved_operation_blocks_payment_method_substitution
             /pos_revolut:TestRevolutOrderSettlement.test_verified_payment_settles_once_and_stores_references
