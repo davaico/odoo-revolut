@@ -435,6 +435,7 @@ class TestRevolutPayment(TransactionCase):
             "id": self.revolut_intent_id, "order_id": self.revolut_order_id,
             "state": "cancelled",
         })]
+        install_zero_reports(self.env, request)
         result = self.payment_method.revolut_poll_payment(
             first["operation_id"], order_uuid, line_uuid
         )

@@ -86,7 +86,7 @@ for index in (1, 2):
         "method_id": method.id, "operation_id": started["operation_id"],
         "order_uuid": order_uuid, "line_uuid": line_uuid,
         "provider_order": provider_order, "provider_intent": provider_intent,
-        "terminal": terminal, "currency": config.currency_id.name,
+        "terminal": terminal, "location": location, "currency": config.currency_id.name,
     })
 # Both real authorities can poll the same operation, while the second
 # register retains a separate operation for the capacity comparison.

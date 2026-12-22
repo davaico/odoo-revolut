@@ -69,10 +69,16 @@ response.json.return_value = {
     "state": "pending", "amount": 1, "currency": operation.currency_code,
     "terminal_id": operation.terminal_id,
 }
-with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request", return_value=response) as provider:
+order_response = Mock(status_code=200)
+order_response.json.return_value = {
+    "id": fixture["provider_order"], "type": "payment", "payments": [], "state": "pending",
+    "amount": operation.amount_minor, "currency": operation.currency_code, "location_id": operation.location_id,
+}
+with patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+           side_effect=[response, order_response]) as provider:
     observed = method.revolut_poll_payment(operation.id, fixture["order_uuid"], fixture["line_uuid"])
     assert observed["state"] in {"pending", "unresolved"}, observed
-    assert provider.call_count == 1
+    assert provider.call_count == 2
     assert all(call.args[0] == "GET" for call in provider.call_args_list)
 env.cr.rollback()
 env.invalidate_all()

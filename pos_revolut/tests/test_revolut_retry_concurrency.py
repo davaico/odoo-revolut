@@ -1515,10 +1515,10 @@ class TestRevolutRetryConcurrency(TransactionCase):
         self.assertTrue(polled[0]["observation_fresh"])
         self.assertFalse(polled[0]["retry_safe"])
         calls = self.request.call_args_list
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
         self.assertTrue(all(call.args[0] == "GET" for call in calls))
         self.assertEqual(sum(call.args[1].endswith(f"/api/orders/{self.provider_order}")
-                             for call in calls), 1)
+                             for call in calls), 2)
         self.assertEqual(sum(call.args[1].endswith(f"/api/payment-intents/{self.provider_intent}")
                              for call in calls), 2)
         self.assertFalse(financial_posts(self.request))

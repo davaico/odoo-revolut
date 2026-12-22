@@ -26,6 +26,8 @@ If price approval is required, a manager opens the saved order in their own Odoo
 
 **A timeout does not prove failure.** Never replace an uncertain charge with another payment/tender, clear browser storage or force a line paid. **Check status** recovers the existing attempt. Scheduled reconciliation records late outcomes; the original order still needs POS completion.
 
+**If the terminal and till disagree**, keep the original order open. Do not retry, take cash or create another order for the same sale. Ask a manager to match the original order and payment references in Revolut. A terminal failure screen or an empty reconciliation list cannot establish that the card was not charged. If Revolut shows a charge, use **Check status** on the original line. Escalate unresolved discrepancies to support before collecting any money.
+
 To cancel, use the line's cancellation/removal action and wait. Processing payments may be uncancellable; a payment that succeeds during cancellation remains recorded, and uncertainty keeps the line protected.
 
 For preparation failures leaving a waiting line after reload, fix setup and choose **Check status** on the original line in its original open session. Use **Resume** or removal only when offered. Missing references or lost responses do not prove no payment started.

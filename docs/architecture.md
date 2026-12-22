@@ -12,6 +12,8 @@ Odoo owns cart authorization, register access, credentials, financial requests a
 
 Persisted attempts, references, dispatch claims and immutable financial snapshots distinguish undispatched requests from lost responses. Uncertain outcomes retain reservations; mutating requests are not automatically replayed. Concurrent status readers share the recorded observation.
 
+If the payment intent omits the payment ID and none is saved, the observing worker also reads the original Merchant order. One matching payment supplies a reference for the usual payment and report checks. A failed or cancelled intent alone cannot release a dispatched attempt. With no payment reference, release requires a cancelled order with an explicit empty payment list and a failed or cancelled intent. A pending order after cancellation remains blocked. Only one worker can claim cancellation for an attempt. Retrying a database write never repeats the provider request.
+
 Recovery retains the original company, register, Merchant authority, currency, amount, order and tender. Current configuration cannot redirect historical reconciliation. Backend-user register grants authorize interactive actions; employee selection only supplies attribution.
 
 Pickup time remains editable outside financial identity. Native Odoo owns slot selection and checkout validation; correcting scheduling after capture preserves the original payment and its recovery actions.

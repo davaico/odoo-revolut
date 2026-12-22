@@ -424,7 +424,7 @@ class PosRevolutPaymentOperation(models.Model):
             else:
                 values = {"state": "failed", "provider_state": evidence["reason"]}
         elif kind == "intent":
-            intent = evidence
+            intent = evidence["intent"]
             if (intent.get("id") != self.revolut_payment_intent_id
                     or intent.get("order_id") != self.revolut_order_id
                     or (self.authorization_id and (
@@ -445,7 +445,8 @@ class PosRevolutPaymentOperation(models.Model):
                 state = intent.get("state")
                 # A final intent without a payment reference cannot refute a
                 # known underlying payment; keep observing that payment.
-                payment_id = intent.get("payment_id") or self.revolut_payment_id
+                payment_id = (intent.get("payment_id") or evidence["order_payment_id"]
+                              or self.revolut_payment_id)
                 if payment_id and (not isinstance(payment_id, str) or not payment_id):
                     kind = "unknown"
                 elif payment_id:
@@ -454,12 +455,14 @@ class PosRevolutPaymentOperation(models.Model):
                     else:
                         values = {"state": "pending", "provider_state": state,
                                   "revolut_payment_id": payment_id}
-                elif state in {"pending", "processing"}:
+                elif state in {"pending", "processing"} and evidence["order_state"] == "pending":
                     values = {"state": "pending", "provider_state": state}
-                elif state in {"cancelled", "failed"}:
+                elif state in {"cancelled", "failed"} and evidence["order_state"] == "cancelled":
                     values = {"state": state, "provider_state": state}
                 else:
-                    kind = "unknown"
+                    # An open order can acquire a late payment. Keep both
+                    # reservations until reconciliation has final evidence.
+                    kind = "interrupted"
         elif kind == "payment":
             payment = evidence
             terminal_capture = bool(self.authorization_id and payment.get("state") in {"captured", "completed"})
@@ -547,10 +550,7 @@ class PosRevolutPaymentOperation(models.Model):
             return
         confirmed = (
             self.provider_state == self.state and self.revolut_order_id
-            and (self.revolut_payment_id or (
-                self.state in {"failed", "cancelled"}
-                and self.revolut_payment_intent_id
-            ))
+            and self.revolut_payment_id
         )
         pre_dispatch = (
             self.state == "failed"
