@@ -515,6 +515,7 @@ class PosPaymentMethod(models.Model):
                 "order_id": operation.revolut_order_id,
                 "payment_intent_id": operation.revolut_payment_intent_id,
                 "payment_id": operation.revolut_payment_id,
+                "provisional_payment_id": operation.provisional_payment_id,
                 "config_name": operation.pos_config_id.name,
                 "snapshot": owned_env[
                     "pos.revolut.payment.operation"
@@ -549,8 +550,6 @@ class PosPaymentMethod(models.Model):
                         or operation.revolut_payment_intent_id
                     )) or (action == "cancel_intent" and (
                         operation.state != "pending"
-                        or operation.provider_state != "pending"
-                        or operation.revolut_payment_id
                         or not self._revolut_cancel_observation_is_current(operation)
                     )):
                         return False

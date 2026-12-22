@@ -74,6 +74,12 @@ class PosRevolutPaymentOperation(models.Model):
         required=True, readonly=True, currency_field="currency_id"
     )
     amount_minor = fields.Integer(required=True, readonly=True)
+    # An order-only payment may still capture. Keep it across failed reads,
+    # without assigning a declined sibling permanently to the terminal intent.
+    provisional_payment_id = fields.Char(readonly=True, copy=False)
+    # A Merchant order can show a charge before its payment detail agrees.
+    # This blocks release only. It never credits a tender or proves a tip.
+    capture_observed = fields.Boolean(readonly=True, copy=False)
     captured_amount_minor = fields.Integer(readonly=True, copy=False)
     captured_payment_created_at = fields.Datetime(readonly=True, copy=False)
     gross_amount_minor = fields.Integer(readonly=True, copy=False)
@@ -277,14 +283,14 @@ class PosRevolutPaymentOperation(models.Model):
                         or operation.payment_method_id.company_id != operation.company_id):
                     raise ValidationError(_("The Revolut attempt does not match this credential authority."))
         evidence_fields = {
-            "captured_amount_minor", "captured_payment_created_at",
+            "provisional_payment_id", "capture_observed", "captured_amount_minor", "captured_payment_created_at",
             "gross_amount_minor", "terminal_tip_minor", "terminal_tip_evidence",
             "report_run_id", "report_run_history", "report_claim", "report_claimed_at",
         }
         if evidence_fields.intersection(values) and _TIP_EVIDENCE_CURSOR.get() is not self.env.cr:
             raise ValidationError(_("Terminal tip evidence is recorded only by server reconciliation."))
         for operation in self:
-            for name in {"captured_amount_minor", "captured_payment_created_at",
+            for name in {"capture_observed", "captured_amount_minor", "captured_payment_created_at",
                          "gross_amount_minor", "terminal_tip_evidence"}.intersection(values):
                 if operation[name] and values[name] != operation[name]:
                     raise ValidationError(_("Captured payment and tip evidence are immutable."))
@@ -316,7 +322,7 @@ class PosRevolutPaymentOperation(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
-        if any({"captured_amount_minor", "captured_payment_created_at", "gross_amount_minor",
+        if any({"provisional_payment_id", "capture_observed", "captured_amount_minor", "captured_payment_created_at", "gross_amount_minor",
                 "terminal_tip_minor", "terminal_tip_evidence", "report_run_id",
                 "report_run_history", "report_claim", "report_claimed_at"}.intersection(values)
                for values in vals_list):
@@ -402,6 +408,11 @@ class PosRevolutPaymentOperation(models.Model):
                     "next_reconcile_at": False, "reconcile_failures": 0,
                 })
             return self.operation_snapshot(self)
+        if kind == "order_capture":
+            if not self.capture_observed and not self.retry_safe and self.state != "verified":
+                with _tip_evidence_write(self.env):
+                    self.sudo().write({"capture_observed": True})
+            return self.operation_snapshot(self)
         if kind == "references_unavailable":
             # Missing references were seen before this lock. A dispatch may
             # still be in flight, or a manager may have just linked them and
@@ -423,6 +434,7 @@ class PosRevolutPaymentOperation(models.Model):
             return self.operation_snapshot(self)
 
         values = {}
+        capture_seen = False
         if kind == "terminal_check_failed":
             # This check precedes every financial dispatch. An older attempt
             # can have a final failure without retry_safe after an upgrade.
@@ -447,18 +459,19 @@ class PosRevolutPaymentOperation(models.Model):
                 kind = "unknown"
             else:
                 state = intent.get("state")
-                # A final intent without a payment reference cannot refute a
-                # known underlying payment; keep observing that payment.
-                payment_id = (intent.get("payment_id") or evidence["order_payment_id"]
-                              or self.revolut_payment_id)
-                if payment_id and (not isinstance(payment_id, str) or not payment_id):
+                # Keep the intent's own reference immutable. An order-only
+                # candidate remains under observation until its detail resolves.
+                payment_id = intent.get("payment_id") or self.revolut_payment_id
+                candidate = evidence["order_payment_id"] or self.provisional_payment_id
+                if ((self.revolut_payment_id and payment_id != self.revolut_payment_id)
+                        or (self.provisional_payment_id and
+                            (payment_id or candidate) != self.provisional_payment_id)):
                     kind = "unknown"
-                elif payment_id:
-                    if self.revolut_payment_id and self.revolut_payment_id != payment_id:
-                        kind = "unknown"
-                    else:
-                        values = {"state": "pending", "provider_state": state,
-                                  "revolut_payment_id": payment_id}
+                elif payment_id or candidate:
+                    values = {"state": "pending", "provider_state": state,
+                              "provisional_payment_id": False if payment_id else candidate}
+                    if payment_id:
+                        values["revolut_payment_id"] = payment_id
                 elif state in ACTIVE_INTENT_STATES and evidence["order_state"] == "pending":
                     values = {"state": "pending", "provider_state": state}
                 elif state in {"cancelled", "failed"} and evidence["order_state"] == "cancelled":
@@ -473,18 +486,22 @@ class PosRevolutPaymentOperation(models.Model):
             # A terminal-selected tip can already be in the authorised gross
             # before capture. Keep observing it without projecting the excess
             # as a tip or accepting it as payment of the base balance.
+            # A declined authorisation can include the same tip. The order
+            # and detail already agreed on the exact gross for negatives.
             terminal_amount = terminal_capture or bool(
-                self.authorization_id and payment.get("state") in _PAYMENT_PENDING_STATES
+                self.authorization_id and payment.get("state") in _PAYMENT_PENDING_STATES + NEGATIVE_PAYMENT_STATES
             )
-            if (not self.revolut_payment_id
-                    or payment.get("id") != self.revolut_payment_id
-                    or payment.get("order_id") != self.revolut_order_id
+            payment_id = self.revolut_payment_id or self.provisional_payment_id
+            matches = (payment_id and payment.get("id") == payment_id
+                       and payment.get("order_id") == self.revolut_order_id
+                       and payment.get("currency") == self.currency_code)
+            capture_seen = matches and payment.get("state") in ("captured", "completed")
+            if (not matches
                     or type(payment.get("amount")) is not int
                     or (payment.get("amount") < self.amount_minor if terminal_amount else payment.get("amount") != self.amount_minor)
                     or payment.get("amount") > 2147483647
                     or (self.captured_amount_minor and payment.get("amount") != self.captured_amount_minor)
                     or (self.captured_amount_minor and not terminal_capture)
-                    or payment.get("currency") != self.currency_code
                     or not isinstance(payment.get("state"), str)):
                 kind = "unknown"
             else:
@@ -514,6 +531,14 @@ class PosRevolutPaymentOperation(models.Model):
                     values = {"state": "pending", "provider_state": state}
                 else:
                     kind = "unknown"
+                if self.provisional_payment_id and (capture_seen or state in NEGATIVE_PAYMENT_STATES):
+                    values["provisional_payment_id"] = False
+                    if capture_seen or evidence["intent_state"] in FINAL_INTENT_STATES:
+                        values["revolut_payment_id"] = payment_id
+        if self.capture_observed and values.get("state") in NEGATIVE_PAYMENT_STATES:
+            # Even a later, internally consistent decline cannot undo earlier
+            # capture evidence. Keep both reservations and the recovery job.
+            kind = "interrupted"
         if kind in {"unknown", "interrupted", "timed_out"}:
             failures = self.reconcile_failures + (kind == "interrupted")
             delay = (300 if kind == "unknown" else 30 if kind == "timed_out" else
@@ -548,6 +573,9 @@ class PosRevolutPaymentOperation(models.Model):
                         ) else 0
                     ),
                 })
+        if capture_seen:
+            # Even a mismatched gross cannot justify taking another payment.
+            values["capture_observed"] = True
         with _tip_evidence_write(self.env):
             self.sudo().write(values)
         return self.operation_snapshot(self)

@@ -262,9 +262,9 @@ class TestRevolutReconciliation(TransactionCase):
             groups="point_of_sale.group_pos_manager", company_id=self.env.company.id,
             company_ids=[Command.set([self.env.company.id, other_company.id])],
         )
-        (self.config | other_config).sudo().write({
-            "revolut_user_ids": [Command.link(manager.id)],
-        })
+        # Native pos_hr resolves employees for one company per write.
+        for config in (self.config, other_config):
+            config.sudo().write({"revolut_user_ids": [Command.link(manager.id)]})
         method = self.method.with_user(manager).with_context(
             allowed_company_ids=[self.env.company.id, other_company.id]
         )
