@@ -4,7 +4,7 @@ from uuid import UUID
 
 import requests
 from psycopg2 import IntegrityError
-from psycopg2.errors import SerializationFailure
+from psycopg2.errors import DeadlockDetected, SerializationFailure
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
@@ -539,6 +539,7 @@ class PosPaymentMethod(models.Model):
                 "order_id": operation.revolut_order_id,
                 "payment_intent_id": operation.revolut_payment_intent_id,
                 "payment_id": operation.revolut_payment_id,
+                "provisional_payment_id": operation.provisional_payment_id,
                 "config_name": operation.pos_config_id.name,
                 "snapshot": owned_env[
                     "pos.revolut.payment.operation"
@@ -573,8 +574,6 @@ class PosPaymentMethod(models.Model):
                         or operation.revolut_payment_intent_id
                     )) or (action == "cancel_intent" and (
                         operation.state != "pending"
-                        or operation.provider_state != "pending"
-                        or operation.revolut_payment_id
                         or not self._revolut_cancel_observation_is_current(operation)
                     )):
                         return False
@@ -597,7 +596,7 @@ class PosPaymentMethod(models.Model):
                             "create_intent": "dispatching_intent",
                         }[action]})
                     cursor.commit()
-                except SerializationFailure:
+                except (SerializationFailure, DeadlockDetected):
                     cursor.rollback()
                     continue
             return True
@@ -661,7 +660,7 @@ class PosPaymentMethod(models.Model):
         # the frozen operation never follows edits to the current POS method.
         return secret
 
-    def _revolut_api_request(self, operation, method, path, **kwargs):
+    def _revolut_api_request(self, operation, method, path, *, response_type=dict, **kwargs):
         secret = self._revolut_authorized_operation_secret(operation)
         if not secret:
             raise UserError(_("The Revolut credential is not available on the Odoo server."))
@@ -683,7 +682,7 @@ class PosPaymentMethod(models.Model):
         if response.status_code in range(300, 400):
             raise ValueError("Revolut redirects are not accepted")
         payload = response.json()
-        if not isinstance(payload, dict):
+        if not isinstance(payload, response_type):
             raise ValueError("invalid Revolut response")
         return payload
 

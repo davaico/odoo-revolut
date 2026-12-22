@@ -1004,14 +1004,22 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_saved_unsent_allocation_remains_removable_after_zero_edit(self):
         self._run_pending_cancellation("pos_revolut_cancelled_unsent_reload_zero_before_remove")
 
+    def _cancelled_order(self, amount):
+        return self._response({
+            "id": self.ORDER_ID, "type": "payment", "state": "cancelled", "payments": [],
+            "amount": amount, "currency": self.main_pos_config.currency_id.name,
+            "location_id": self.LOCATION_ID,
+        })
+
     def _run_pending_cancellation(self, tour):
         revolut_method = self._configure_revolut_checkout()
         cancelled = False
         cancel_calls = 0
+        order_amount = None
         calls = []
 
         def request(method, url, **kwargs):
-            nonlocal cancelled, cancel_calls
+            nonlocal cancelled, cancel_calls, order_amount
             calls.append((method, url))
             if method == "GET" and url.endswith("/api/terminals"):
                 return self._response(
@@ -1023,7 +1031,10 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                     }]}
                 )
             if method == "POST" and url.endswith("/api/orders"):
+                order_amount = kwargs["json"]["amount"]
                 return self._response({"id": self.ORDER_ID})
+            if cancelled and method == "GET" and url.endswith(f"/api/orders/{self.ORDER_ID}"):
+                return self._cancelled_order(order_amount)
             if method == "POST" and url.endswith("/payment-intents"):
                 return self._response({"id": self.INTENT_ID, "state": "pending"})
             if method == "POST" and url.endswith("/cancel"):
@@ -1052,6 +1063,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             [("payment_method_id", "=", revolut_method.id)]
         )
         self.assertEqual(operation.state, "cancelled")
+        self.assertTrue(operation.retry_safe)
+        self.assertTrue(provider.call_args.args[1].endswith(f"/api/orders/{self.ORDER_ID}"))
         self.assertNotEqual(operation.pos_order_id.state, "paid")
         self.assertEqual(cancel_calls, 1)
         self.assertEqual(len([call for call in calls if call[0] == "POST"]), 3)
@@ -1257,7 +1270,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                 state = "completed"
                 if outcome == "interrupted":
                     raise requests.ConnectionError("Simulated transport interruption")
-                if outcome == "processing":
+                if outcome == "processing" or (outcome == "declined" and attempt == 1 and payment_polls < 2):
                     state = "processing"
                 if outcome == "cancel_race" and not cancelled:
                     state = "pending"
@@ -1267,6 +1280,15 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
                 if state == "completed":
                     payload["payment_id"] = payment_id
                 return self._response(payload)
+            if method == "GET" and url.endswith(f"/api/orders/{order_id}"):
+                if outcome == "cancelled" and cancelled:
+                    return self._cancelled_order(1234)
+                self.assertIn(outcome, ("declined", "failed"))
+                return self._response({
+                    "id": order_id, "type": "payment", "state": "pending", "amount": 1234,
+                    "currency": self.main_pos_config.currency_id.name, "location_id": self.LOCATION_ID,
+                    "payments": [{"id": payment_id, "amount": 1234, "state": outcome}],
+                })
             if method == "GET" and "/api/payments/" in url:
                 payment_polls += 1
                 state = (
@@ -1292,6 +1314,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
             side_effect=request,
         ) as provider:
+            if outcome == "declined":
+                provider.synthesize_empty_order = False
             install_zero_reports(self.env, provider)
             self.start_pos_tour(tour)
 
@@ -1592,6 +1616,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         line_uuid = str(uuid4())
         order = self.env["pos.order"].create({
             "session_id": session.id, "uuid": str(uuid4()), "state": "draft",
+            "pos_reference": "Order 00001-001-0001",
             "pricelist_id": self.main_pos_config.pricelist_id.id,
             "amount_total": 2, "amount_tax": 0, "amount_paid": 0, "amount_return": 0,
             "lines": [Command.create({
@@ -1766,6 +1791,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             if method == "POST" and url.endswith(f"/payment-intents/{self.INTENT_ID}/cancel"):
                 cancelled = True
                 return self._response({"id": self.INTENT_ID, "state": "cancelled"})
+            if cancelled and method == "GET" and url.endswith(f"/api/orders/{self.ORDER_ID}"):
+                return self._cancelled_order(order_posts[0]["amount"])
             if method == "GET" and url.endswith(f"/payment-intents/{self.INTENT_ID}"):
                 return self._response({
                     "id": self.INTENT_ID, "order_id": self.ORDER_ID,

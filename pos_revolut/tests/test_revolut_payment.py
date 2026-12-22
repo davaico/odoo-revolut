@@ -72,6 +72,14 @@ class _RevolutPaymentFixtures(TransactionCase):
         response.json.return_value = payload
         return response
 
+    def _order_response(self, state, payment_state=None):
+        return self._response({
+            "id": self.revolut_order_id, "type": "payment", "state": state,
+            "amount": 1234, "currency": self.config.currency_id.name, "location_id": self.LOCATION_ID,
+            "payments": [{"id": self.revolut_payment_id, "amount": 1234, "state": payment_state}]
+                        if payment_state else [],
+        })
+
     def _financial_snapshot(self, order_uuid):
         return {
             "pricelist_id": self.config.pricelist_id.id,
@@ -426,10 +434,13 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
         order_uuid, line_uuid = str(uuid4()), str(uuid4())
         intent = {"id": self.revolut_intent_id,
                   "order_id": self.revolut_order_id, "state": "pending"}
+        request.synthesize_empty_order = False
         request.side_effect = [
             *self._start_responses(), self._response(intent),
+            self._order_response("pending"),
             self._response({}),
             self._response({**intent, "state": "cancelled"}),
+            self._order_response("cancelled"),
         ]
         started = self._start(order_uuid, line_uuid)
         result = self.payment_method.revolut_cancel_payment(
@@ -444,6 +455,8 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
         cancellations = [call for call in request.call_args_list
                          if call.args[1].endswith("/cancel")]
         self.assertEqual(len(cancellations), 1)
+        self.assertEqual(sum(call.args[1].endswith(f"/api/orders/{self.revolut_order_id}")
+                             for call in request.call_args_list), 2)
 
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_PAYMENT_TEST": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
@@ -453,6 +466,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
             *self._start_responses(),
             self._response({"id": self.revolut_intent_id,
                             "order_id": self.revolut_order_id, "state": "cancelled"}),
+            self._order_response("cancelled"),
         ]
         first = self._start(order_uuid, line_uuid)
         failed = self.payment_method.revolut_poll_payment(
@@ -591,11 +605,13 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
         request.side_effect = [self._response({
             "id": self.revolut_intent_id, "order_id": self.revolut_order_id,
             "state": "cancelled",
-        })]
+        }), self._order_response("cancelled")]
+        install_zero_reports(self.env, request)
         result = self.payment_method.revolut_poll_payment(
             first["operation_id"], order_uuid, line_uuid
         )
         self.assertTrue(result["retry_safe"])
+        self.assertTrue(request.call_args.args[1].endswith(f"/api/orders/{self.revolut_order_id}"))
         self.revolut_order_id, self.revolut_intent_id = str(uuid4()), str(uuid4())
         request.side_effect = self._start_responses()
         retry = authorized_start(self.payment_method,
@@ -855,6 +871,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
                     "currency": self.config.currency_id.name,
                 }
             ),
+            self._order_response("pending", "failed"),
         ]
 
         started = self._start(order_uuid, payment_line_uuid)
@@ -863,6 +880,8 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
         )
 
         self.assertEqual(completed["state"], "failed")
+        self.assertTrue(completed["retry_safe"])
+        self.assertTrue(request.call_args.args[1].endswith(f"/api/orders/{self.revolut_order_id}"))
         self.assertEqual(completed["payment_id"], self.revolut_payment_id)
 
     @patch.dict(
@@ -892,6 +911,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
                     "currency": self.config.currency_id.name,
                 }
             ),
+            self._order_response("pending", "declined"),
         ]
 
         started = self._start(order_uuid, payment_line_uuid)
@@ -900,6 +920,8 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
         )
 
         self.assertEqual(completed["state"], "declined")
+        self.assertTrue(completed["retry_safe"])
+        self.assertTrue(request.call_args.args[1].endswith(f"/api/orders/{self.revolut_order_id}"))
         self.assertEqual(completed["payment_id"], self.revolut_payment_id)
 
     @patch.dict(
@@ -919,6 +941,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
                     "state": "cancelled",
                 }
             ),
+            self._order_response("cancelled"),
         ]
 
         started = self._start(order_uuid, payment_line_uuid)
@@ -927,6 +950,8 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
         )
 
         self.assertEqual(completed["state"], "cancelled")
+        self.assertTrue(completed["retry_safe"])
+        self.assertTrue(request.call_args.args[1].endswith(f"/api/orders/{self.revolut_order_id}"))
         self.assertFalse(completed["payment_id"])
 
     @patch.dict(

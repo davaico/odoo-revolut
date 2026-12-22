@@ -41,6 +41,18 @@ to the neutralization guard and normal permissions.
 
 Persisted attempts, references, dispatch claims and immutable financial snapshots distinguish undispatched requests from lost responses. Uncertain outcomes retain reservations; mutating requests are not automatically replayed. Concurrent status readers share the recorded observation.
 
+If the intent has no payment ID, Odoo checks the dedicated Merchant order. An omitted payment list triggers `GET /api/orders/{order_id}/payments`, even for a pending order. A payment found only on the order stays provisional across pending responses, timeouts and reloads. A confirmed decline can be displayed while the intent is active without permanently linking that card to the intent. A reference supplied by the intent is immutable.
+
+A cashier can cancel a freshly observed pending intent with no payment in progress, including after a confirmed decline. A processing intent cannot be cancelled. The server claims the request once and reconciles the result before releasing the order or terminal. A database retry never repeats the provider request.
+
+| Evidence | Checkout decision |
+| --- | --- |
+| Failed or cancelled intent, cancelled order, confirmed empty payment list, no outstanding payment reference | Release the attempt for removal or explicit retry. |
+| Final intent and exactly one unsuccessful payment on a pending or cancelled order | Release only when the payment detail agrees on ID, state, currency and gross amount. A terminal-selected tip on a declined card creates no tip or refund allowance. |
+| Pending or processing intent with a confirmed decline | Display the decline, keep checking and block replacement tenders. |
+| Merchant order or matching payment has indicated capture | A later negative result cannot release the reservations. Require payment and report verification before completing the sale. |
+| Missing, conflicting or ambiguous evidence | Keep both reservations for reconciliation. A pending order with no payment after cancellation may need manager follow-up. |
+
 Recovery retains the original company, register, Merchant authority, currency, amount, order and tender. Current configuration cannot redirect historical reconciliation. Backend-user register grants authorize interactive actions; employee selection only supplies attribution.
 
 Pickup time remains editable outside financial identity. On Odoo 18, the addon supplies preset and pickup scheduling controls; native Odoo owns checkout validation; correcting scheduling after capture preserves the original payment and its recovery actions.

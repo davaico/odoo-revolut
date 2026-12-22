@@ -130,7 +130,11 @@ class TestRevolutRefund(TestPointOfSaleCommon):
         before = refund.read()[0]
         credential = self.source.credential_id
         discovery_before = credential.read()[0]
-        evidence_before = self.env["pos.revolut.external.refund.evidence"].sudo().search_count([])
+        # Other tests commit sandbox sales. Their discovery jobs may still
+        # run on a copy. Every production evidence row must stay unchanged.
+        evidence = self.env["pos.revolut.external.refund.evidence"].sudo()
+        production = [("credential_id.environment", "=", "production")]
+        evidence_before = evidence.search(production).read()
         for stage in ("staging", "dev", "support", ""):
             with self.subTest(stage=stage), patch.dict(os.environ, {"ODOO_STAGE": stage}):
                 with TestCase.assertRaisesRegex(self, UserError, "Production Revolut access is disabled"):
@@ -140,7 +144,8 @@ class TestRevolutRefund(TestPointOfSaleCommon):
                 credential.invalidate_recordset()
                 self.assertEqual(refund.read()[0], before)
                 self.assertEqual(credential.read()[0], discovery_before)
-                self.assertEqual(self.env["pos.revolut.external.refund.evidence"].sudo().search_count([]), evidence_before)
+                evidence.invalidate_model()
+                self.assertEqual(evidence.search(production).read(), evidence_before)
         self.assertTrue(all("sandbox-merchant.revolut.com" in call.args[1]
                             for call in self.request.call_args_list))
 
