@@ -93,6 +93,14 @@ class TestRevolutReconciliation(TransactionCase):
         payload.update(changes)
         return payload
 
+    def test_cancelled_intent_does_not_label_an_unresolved_payment_cancelled(self):
+        self.operation.sudo().write({
+            "revolut_order_id": self.order_reference,
+            "revolut_payment_intent_id": self.intent_reference,
+            "provider_state": "cancelled",
+        })
+        self.assertEqual(self.operation.sanitized_error, "Provider outcome not established.")
+
     def test_worklist_error_summary_never_exposes_provider_text(self):
         self.operation.sudo().write({
             "provider_state": "secret-looking raw response",
@@ -254,9 +262,9 @@ class TestRevolutReconciliation(TransactionCase):
             groups="point_of_sale.group_pos_manager", company_id=self.env.company.id,
             company_ids=[Command.set([self.env.company.id, other_company.id])],
         )
-        (self.config | other_config).sudo().write({
-            "revolut_user_ids": [Command.link(manager.id)],
-        })
+        # Native pos_hr resolves employees for one company per write.
+        for config in (self.config, other_config):
+            config.sudo().write({"revolut_user_ids": [Command.link(manager.id)]})
         method = self.method.with_user(manager).with_context(
             allowed_company_ids=[self.env.company.id, other_company.id]
         )

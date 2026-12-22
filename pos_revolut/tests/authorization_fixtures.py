@@ -4,6 +4,7 @@ import csv
 import io
 import json
 from decimal import Decimal
+from threading import local
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -177,8 +178,17 @@ def install_zero_reports(env, request):
     if previous is not None and request.side_effect is previous:
         return
     original = request.side_effect
+    # Older fixtures describe only the pending intent. Supply a pending
+    # order on the same worker, never evidence that would release a tender.
+    worker = local()
 
     def route(verb, url, **kwargs):
+        order = getattr(worker, "order", None)
+        worker.order = None
+        if order and verb == "GET" and url.endswith(f"/api/orders/{order['id']}"):
+            response = Mock(status_code=200)
+            response.json.return_value = order
+            return response
         with env.registry.cursor() as cursor:
             fresh = api.Environment(cursor, env.uid, dict(env.context))
             result = zero_report_response(fresh, verb, url)
@@ -207,6 +217,16 @@ def install_zero_reports(env, request):
                         for key, value in {"amount": operation.amount_minor, "currency": operation.currency_code,
                                            "terminal_id": operation.terminal_id}.items():
                             payload.setdefault(key, value)
+                        if (verb == "GET" and "/api/payment-intents/" in url
+                                and request.__dict__.get("synthesize_empty_order", True)
+                                and payload.get("payment_id") is None and not operation.revolut_payment_id
+                                and payload.get("state") in ("pending", "processing")):
+                            worker.order = {
+                                "id": operation.revolut_order_id, "type": "payment", "payments": [],
+                                "amount": operation.amount_minor, "currency": operation.currency_code,
+                                "location_id": operation.location_id,
+                                "state": "pending",
+                            }
                 if payload.get("state") in {"captured", "completed"} and "amount" in payload and "currency" in payload:
                     payload.setdefault("created_at", "2026-10-01T08:00:00Z")
         return result

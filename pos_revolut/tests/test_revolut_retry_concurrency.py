@@ -161,6 +161,17 @@ class TestRevolutRetryConcurrency(TransactionCase):
                                "order_id": self.provider_order,
                                "state": state, **extra})
 
+    def _cancelled_http(self, method, url, **kwargs):
+        if method == "GET" and url.endswith(f"/api/payment-intents/{self.provider_intent}"):
+            return self._intent("cancelled")
+        if method == "GET" and url.endswith(f"/api/orders/{self.provider_order}"):
+            return self._response({
+                "id": self.provider_order, "type": "payment", "state": "cancelled",
+                "amount": 1234, "currency": self.currency_code, "location_id": self.location_id,
+                "payments": [],
+            })
+        raise AssertionError(f"Unexpected HTTP request: {method} {url}")
+
     def _run_workers(self, tasks):
         errors, results = [], []
 
@@ -389,10 +400,12 @@ class TestRevolutRetryConcurrency(TransactionCase):
             if method == "POST" and url.endswith("/cancel"):
                 cancellation_sent.set()
                 return self._response({})
+            if cancellation_sent.is_set():
+                return self._cancelled_http(method, url, **kwargs)
             if method == "GET" and url.endswith(
                 f"/api/payment-intents/{self.provider_intent}"
             ):
-                return self._intent("cancelled" if cancellation_sent.is_set() else "pending")
+                return self._intent("pending")
             raise AssertionError(f"Unexpected HTTP request: {method} {url}")
 
         self.request.side_effect = cancel_http
@@ -441,7 +454,7 @@ class TestRevolutRetryConcurrency(TransactionCase):
     def test_busy_replacement_retains_predecessor_and_reuses_existing_attempts(self):
         self.request.side_effect = self._start_http
         first = self._start()
-        self.request.side_effect = lambda *args, **kwargs: self._intent("cancelled")
+        self.request.side_effect = self._cancelled_http
         cancelled = self._rpc(
             "revolut_poll_payment", first["operation_id"], self.order_uuid, self.line_uuid
         )
@@ -470,7 +483,7 @@ class TestRevolutRetryConcurrency(TransactionCase):
         ), cached_cancelled)
         self.request.assert_not_called()
 
-        self.request.side_effect = lambda *args, **kwargs: self._intent("cancelled")
+        self.request.side_effect = self._cancelled_http
         released = self._rpc(
             "revolut_poll_payment", blocker["operation_id"], other_order_uuid, other_line_uuid
         )
@@ -800,15 +813,12 @@ class TestRevolutRetryConcurrency(TransactionCase):
     def test_crash_after_cancel_response_never_replays_cancel(self):
         self.request.side_effect = self._start_http
         started = self._start()
-        reads = 0
 
         def http(method, url, **kwargs):
-            nonlocal reads
             if method == "GET" and url.endswith(
                 f"/api/payment-intents/{self.provider_intent}"
             ):
-                reads += 1
-                return self._intent("pending" if reads == 1 else "cancelled")
+                return self._intent("pending")
             if method == "POST" and url.endswith("/cancel"):
                 return self._response({})
             raise AssertionError(f"Unexpected HTTP request: {method} {url}")
@@ -835,6 +845,7 @@ class TestRevolutRetryConcurrency(TransactionCase):
             )
 
         self._advance_observation(61)
+        self.request.side_effect = self._cancelled_http
         recovered = self._rpc(
             "revolut_cancel_payment", started["operation_id"],
             self.order_uuid, self.line_uuid,
@@ -902,7 +913,7 @@ class TestRevolutRetryConcurrency(TransactionCase):
     def test_simultaneous_safe_retries_create_one_replacement(self):
         self.request.side_effect = self._start_http
         first = self._start()
-        self.request.side_effect = lambda *args, **kwargs: self._intent("cancelled")
+        self.request.side_effect = self._cancelled_http
         failed = self._rpc("revolut_poll_payment", first["operation_id"],
                            self.order_uuid, self.line_uuid)
         self.assertTrue(failed["retry_safe"])
@@ -1515,10 +1526,10 @@ class TestRevolutRetryConcurrency(TransactionCase):
         self.assertTrue(polled[0]["observation_fresh"])
         self.assertFalse(polled[0]["retry_safe"])
         calls = self.request.call_args_list
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
         self.assertTrue(all(call.args[0] == "GET" for call in calls))
         self.assertEqual(sum(call.args[1].endswith(f"/api/orders/{self.provider_order}")
-                             for call in calls), 1)
+                             for call in calls), 2)
         self.assertEqual(sum(call.args[1].endswith(f"/api/payment-intents/{self.provider_intent}")
                              for call in calls), 2)
         self.assertFalse(financial_posts(self.request))

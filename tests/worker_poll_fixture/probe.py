@@ -142,15 +142,17 @@ def coalesced_probe(control):
     runtime = json.loads((ROOT / "runtime.json").read_text())
     assert runtime["http_workers"] == 2 and runtime["max_cron_threads"] == 1
     assert len(observed) == 3, observed
+    order_reads = (ROOT / "order-reads.jsonl").read_text().splitlines()
+    assert sorted(map(int, order_reads)) == [1, 1, 2], order_reads
     assert delayed_seconds >= hold_seconds
     print(json.dumps({
         "scenario": "coalesced-two-http-workers-four-authorized-tabs",
         "odoo_version": "19.0.20260908", "http_workers": runtime["http_workers"],
         "max_cron_threads": runtime["max_cron_threads"], "master_pid": runtime["master_pid"],
         "scheduled_jobs": "quiesced", "cashiers": 2, "tabs_per_cashier": 2,
-        "provider": "mocked-pending-only", "mock_provider_reads": len(observed),
-        "shared_operation_provider_reads": 1, "shared_operation_duplicate_calls": 3,
-        "distinct_operations_provider_reads": 2, "financial_posts": 0,
+        "provider": "mocked-pending-only", "mock_provider_reads": len(observed) + len(order_reads),
+        "shared_operation_provider_reads": 2, "shared_operation_duplicate_calls": 3,
+        "distinct_operations_provider_reads": 4, "financial_posts": 0,
         "maximum_simultaneous_held_provider_reads": len(occupied),
         "distinct_operation_worker_pids": sorted({item["pid"] for item in occupied}),
         "all_status_results": "pending", "observation_rpc_seconds": round(first_seconds, 6),

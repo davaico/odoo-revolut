@@ -14,6 +14,7 @@ import requests
 ROOT = Path("/var/lib/odoo/status-poll-probe")
 fixture = json.loads((ROOT / "fixture.json").read_text())
 intents = {item["provider_intent"]: item for item in fixture}
+orders = {item["provider_order"]: item for item in fixture}
 real_request = requests.request
 
 
@@ -21,6 +22,21 @@ def mocked_request(method, url, **kwargs):
     parsed = urlsplit(url)
     if parsed.hostname not in {"merchant.revolut.com", "sandbox-merchant.revolut.com"}:
         return real_request(method, url, **kwargs)
+    # Hold the intent only. Its follow-up order lookup is read-only and
+    # completes immediately so it cannot consume a release marker.
+    order_id = parsed.path.removeprefix("/api/orders/")
+    if method == "GET" and order_id in orders and not parsed.query:
+        item = orders[order_id]
+        with (ROOT / "order-reads.jsonl").open("a") as log:
+            log.write(json.dumps(item["cashier"]) + "\n")
+        result = requests.Response()
+        result.status_code = 200
+        result._content = json.dumps({
+            "id": order_id, "type": "payment", "state": "pending", "payments": [],
+            "amount": 1234, "currency": item["currency"], "location_id": item["location"],
+        }).encode()
+        result.headers["Content-Type"] = "application/json"
+        return result
     intent_id = parsed.path.removeprefix("/api/payment-intents/")
     if method != "GET" or intent_id not in intents or parsed.query:
         raise AssertionError("Unexpected Merchant request in worker probe")

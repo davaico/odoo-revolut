@@ -3,7 +3,7 @@ import { _t } from "@web/core/l10n/translation";
 import { AlertDialog } from "@web/core/confirmation_dialog/confirmation_dialog";
 import { Dialog } from "@web/core/dialog/dialog";
 import { patch } from "@web/core/utils/patch";
-import { Component, useState } from "@odoo/owl";
+import { Component, toRaw, useState } from "@odoo/owl";
 import { PaymentScreenPaymentLines } from "@point_of_sale/app/screens/payment_screen/payment_lines/payment_lines";
 import { PaymentScreen } from "@point_of_sale/app/screens/payment_screen/payment_screen";
 import { TicketScreen } from "@point_of_sale/app/screens/ticket_screen/ticket_screen";
@@ -16,7 +16,7 @@ import { PaymentInterface } from "@point_of_sale/app/utils/payment/payment_inter
 import {
     RevolutPaymentState, canCompleteRevolutTender, isRevolut, isRevolutRefund, isSubmittedRefund,
     needsSavedSaleRecovery, orderActions,
-    paymentActions, paymentOutcome, paymentResponseSuccessful, restorePaymentLine,
+    paymentActions, paymentOutcome, paymentProgress, paymentResponseSuccessful, restorePaymentLine,
 } from "./revolut_payment_state";
 
 async function restoreRefundOriginals(pos, order) {
@@ -438,6 +438,7 @@ export class PaymentRevolut extends PaymentInterface {
             terminal_busy: _t("Another Revolut payment is using this order or terminal. No payment request was sent from this line. Use Resume after the terminal is released, or remove this line. Check status only checks for an existing payment."),
             terminal_unavailable: _t("The Revolut terminal is unavailable. No charge was sent. Check the terminal before retrying."),
             terminal_check_failed: _t("The Revolut terminal connection check failed. No charge was sent. Check the connection before retrying."),
+            declined_pending: _t("Card declined. The terminal request is still open. Choose Check status. Do not retry or take cash."),
             declined: _t("The Revolut payment was declined. You can retry."),
             failed: _t("The Revolut payment failed. You can retry."),
             cancelled: _t("The Revolut payment was cancelled."),
@@ -862,21 +863,33 @@ patch(PaymentScreen.prototype, {
                 }
             }
         );
+        // Different Owl components can wrap the same record in different proxies.
+        // A replacement record may reuse the UUID but must never inherit this cancel.
         if (safe && removeCancelled && line.uiState.revolutSnapshot?.state === "cancelled" &&
-            this.currentOrder === order && this.paymentLines.some((payment) =>
-                payment.uuid === line.uuid && paymentActions(payment).canDelete)) {
+            this.currentOrder === order && this.paymentLines.some((payment) => toRaw(payment) === toRaw(line)) &&
+            paymentActions(line).canDelete) {
             await this.deletePaymentLine(line.uuid);
         }
         return safe;
     },
 
     async deletePaymentLine(uuid) {
-        const line = this.paymentLines.find((payment) => payment.uuid === uuid);
         const order = this.currentOrder;
-        const actions = paymentActions(line);
-        if (!actions.canDelete &&
-            (!actions.shouldCancelBeforeDelete || !await this.sendPaymentCancel(line, { remove: false }))) {
+        const line = order && this.paymentLines.find((payment) => payment.uuid === uuid);
+        // A queued × can arrive after Cancel already retired this line.
+        if (!line) {
             return;
+        }
+        const actions = paymentActions(line);
+        if (!actions.canDelete) {
+            if (!actions.shouldCancelBeforeDelete || !await this.sendPaymentCancel(line, { remove: false })) {
+                return;
+            }
+            // Native deletion resolves the UUID again. Never target a replacement
+            // line or a different checkout after the asynchronous cancellation.
+            if (this.currentOrder !== order || !this.paymentLines.includes(line) || !paymentActions(line).canDelete) {
+                return;
+            }
         }
         if (isRevolut(line) && !isRevolutRefund(line) && Number.isInteger(line.id)) {
             // Require durable server retirement before hiding a saved tender.
@@ -909,6 +922,7 @@ patch(PaymentScreen.prototype, {
 
 patch(PaymentScreenPaymentLines.prototype, {
     isSubmittedRefund,
+    revolutPaymentProgress: paymentProgress,
     revolutPaymentStatus(line) {
         if (paymentOutcome(line) === "checkout_restore_failed") {
             return isSubmittedRefund(line)
@@ -953,6 +967,7 @@ patch(PaymentScreenPaymentLines.prototype, {
             terminal_busy: _t("Terminal busy — no payment request sent"),
             terminal_unavailable: _t("Terminal unavailable — no charge sent"),
             terminal_check_failed: _t("Terminal connection check failed — no charge sent"),
+            declined_pending: _t("Card declined — terminal request still open. Check status."),
             declined: _t("Payment declined"),
             failed: _t("Payment failed"),
             cancelled: _t("Payment cancelled"),

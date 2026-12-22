@@ -6,6 +6,7 @@ import * as ProductScreen from "@point_of_sale/../tests/pos/tours/utils/product_
 import * as ReceiptScreen from "@point_of_sale/../tests/pos/tours/utils/receipt_screen_util";
 import { refresh } from "@point_of_sale/../tests/generic_helpers/utils";
 import { registry } from "@web/core/registry";
+import { interruptedCheck } from "./payment_check_util";
 
 const PAYMENT_REFERENCE = "2c2f3842-c34d-4cc3-a0fc-9ae40b04dfbf";
 const REFUND_REFERENCE = "6c2f3842-c34d-4cc3-a0fc-9ae40b04dfbf";
@@ -316,8 +317,7 @@ registry.category("web_tour.tours").add("pos_revolut_reload_late_success", {
         ProductScreen.addOrderline("Desk Pad"),
         ProductScreen.clickPayButton(),
         PaymentScreen.clickPaymentMethod("Revolut"),
-        { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-        Dialog.confirm(),
+        ...interruptedCheck("60-second Revolut waiting limit expired"),
         refresh(),
         {
             content: "Lose volatile payment state after reloading the POS",
@@ -424,6 +424,16 @@ function revolutCheckoutSteps() {
 registry.category("web_tour.tours").add("pos_revolut_declined_retry", {
     steps: () => [
         ...revolutCheckoutSteps(),
+        {
+            content: "Show the decline while the terminal is active and keep retry blocked",
+            trigger: ".payment-screen .electronic_status:contains('Card declined.'):contains('Still checking with Revolut')",
+            run() {
+                const line = window.posmodel.getOrder().payment_ids[0];
+                if (line.uiState.revolutSnapshot.retry_safe || line.payment_status !== "waitingCard") {
+                    throw new Error("An active intent allowed a premature retry");
+                }
+            },
+        },
         { trigger: ".modal:contains('The Revolut payment was declined')" },
         Dialog.confirm(),
         { trigger: ".payment-screen .electronic_status:contains('Payment declined')" },
@@ -455,19 +465,14 @@ registry.category("web_tour.tours").add("pos_revolut_failed", {
 registry.category("web_tour.tours").add("pos_revolut_interrupted", {
     steps: () => [
         ...revolutCheckoutSteps(),
-        { trigger: ".modal:contains('Communication with Revolut was interrupted')" },
-        Dialog.confirm(),
+        ...interruptedCheck("60-second Revolut waiting limit expired"),
         {
             content: "An uncertain payment can only be checked, never charged again",
             trigger: ".payment-screen .send_payment_request:contains('Check status')",
             run: "click",
         },
-        {
-            content: "Repeated status checks explain the current uncertainty without sending another charge",
-            trigger: ".modal:contains('Communication with Revolut was interrupted')",
-        },
-        Dialog.confirm(),
-        { trigger: ".payment-screen .electronic_status:contains('Communication interrupted')" },
+        ...interruptedCheck("ask a manager to open Revolut Reconciliation"),
+        { trigger: ".payment-screen .electronic_status:contains('Waiting limit expired')" },
         PaymentScreen.clickNumpad("9"),
         PaymentScreen.selectedPaymentlineHas("Revolut", "12.34"),
         PaymentScreen.clickPaymentlineDelButton("Revolut", "12.34"),
