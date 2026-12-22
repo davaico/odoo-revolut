@@ -130,9 +130,12 @@ export function paymentOutcome(line) {
     if (isRevolutRefund(line)) {
         return line.uiState?.revolutLocalOutcome || snapshot?.local_outcome || snapshot?.state;
     }
-    return TERMINAL_FAILURE_STATES.has(snapshot?.provider_state)
-        ? snapshot.provider_state
-        : line.uiState?.revolutLocalOutcome || snapshot?.local_outcome || snapshot?.state;
+    if (TERMINAL_FAILURE_STATES.has(snapshot?.provider_state)) {
+        return snapshot.provider_state;
+    }
+    const outcome = line.uiState?.revolutLocalOutcome || snapshot?.local_outcome || snapshot?.state;
+    // A reopened tender has no foreground poll to keep the card result visible.
+    return outcome === "pending" && paymentProgress(line).declined ? "declined_pending" : outcome;
 }
 
 function invalidateRefundCheckout(line) {
@@ -502,7 +505,7 @@ export class RevolutPaymentState {
                         if (result.state === "verified") {
                             return await this.setVerified(line);
                         }
-                        this.showError(line, result.local_outcome || result.state);
+                        this.showError(line, paymentOutcome(line));
                         return false;
                     }
                 }
@@ -810,7 +813,7 @@ export class RevolutPaymentState {
                     if (result.state === "verified") {
                         await this.setVerified(line);
                     } else {
-                        this.showError(line, result.local_outcome || result.state);
+                        this.showError(line, paymentOutcome(line));
                     }
                     return false;
                 }
@@ -997,7 +1000,7 @@ export class RevolutPaymentState {
                         if (recovered.state === "verified") {
                             await this.setVerified(line);
                         } else {
-                            this.showError(line, recovered.local_outcome || recovered.state);
+                            this.showError(line, paymentOutcome(line));
                         }
                         return false;
                     }
@@ -1036,8 +1039,7 @@ export class RevolutPaymentState {
                 }
                 return false;
             }
-            this.showError(line, result.provider_state === "processing" ? "processing" :
-                result.local_outcome || result.state);
+            this.showError(line, result.provider_state === "processing" ? "processing" : paymentOutcome(line));
             return result.retry_safe === true;
         } catch (error) {
             if (canCompleteRevolutTender(line)) {

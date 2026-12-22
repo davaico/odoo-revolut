@@ -565,11 +565,11 @@ class PosRevolutPaymentOperation(models.Model):
             else:
                 values.update({
                     "next_reconcile_at": fields.Datetime.now() + timedelta(seconds=30),
-                    # An intent with a payment reference is only half a poll.
-                    # Preserve backoff until the underlying read is conclusive.
+                    # A payment found on the order also needs a detail read.
+                    # Preserve backoff until that read succeeds.
                     "reconcile_failures": (
                         self.reconcile_failures if kind == "intent" and (
-                            self.revolut_payment_id or values.get("revolut_payment_id")
+                            values.get("revolut_payment_id") or values.get("provisional_payment_id")
                         ) else 0
                     ),
                 })

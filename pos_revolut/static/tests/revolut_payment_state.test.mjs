@@ -2851,6 +2851,65 @@ function deletionScreen(order) {
         sendPaymentCancel: patch.sendPaymentCancel, deletePaymentLine: patch.deletePaymentLine };
 }
 
+for (const action of ["check", "cancel", "remove"]) {
+    test(`saved sale ${action} never announces an unconfirmed negative as final`, async () => {
+        for (const outcome of ["declined", "failed", "cancelled"]) {
+            const existing = {
+                recovery_status: "existing_operation", operation_id: 99,
+                state: outcome, provider_state: outcome, retry_safe: false,
+            };
+            const { state, order, line, errors, calls } = savedUnstarted({
+                recoverPayment: async () => existing,
+                removeRecoveredPayment: async () => existing,
+            });
+            if (action === "check") {
+                await state.request(order, line, { checkOnly: true });
+            } else if (action === "cancel") {
+                await state.screenCancel(order, line, () => {}, () => {});
+            } else {
+                await state.removeRecoveredPayment(order, line);
+            }
+            assert.deepEqual(errors, ["unresolved"]);
+            assert.equal(paymentOutcome(line), "unresolved");
+            assert.equal(paymentActions(line).retrySafe, false);
+            assert.equal(paymentActions(line).canDelete, false);
+            assert.equal(orderActions(order).blocksAlternativeTender, true);
+            assert.ok(calls.every(({ method }) => method === "revolut_find_payment"));
+        }
+    });
+}
+
+test("reopened sale keeps a card decline visible after cancel until the intent closes", async () => {
+    const pending = { operation_id: 100, state: "pending", retry_safe: false };
+    const { state, order, line, calls, errors } = savedUnstarted({
+        call(method) {
+            if (method === "revolut_find_payment") return { ...pending, provider_state: "processing" };
+            if (method === "revolut_cancel_payment") return { ...pending, provider_state: "declined" };
+            if (method === "revolut_poll_payment") {
+                return { ...pending, state: "declined", provider_state: "declined", retry_safe: true };
+            }
+        },
+    });
+    line.payment_method_id.payment_terminal = { paymentState: state };
+    await deletionScreen(order).deletePaymentLine(line.uuid);
+    assert.equal(line.payment_status, "retry");
+    assert.deepEqual(errors, ["declined_pending"]);
+    assert.equal(paymentOutcome(line), "declined_pending");
+    assert.equal(paymentActions(line).retrySafe, false);
+    assert.equal(paymentActions(line).canDelete, false);
+    assert.equal(orderActions(order).blocksAlternativeTender, true);
+
+    await state.request(order, line, { checkOnly: true });
+    assert.deepEqual(errors, ["declined_pending", "declined"]);
+    assert.equal(paymentOutcome(line), "declined");
+    assert.equal(paymentActions(line).retrySafe, true);
+    assert.equal(paymentActions(line).canDelete, true);
+    assert.equal(orderActions(order).blocksAlternativeTender, false);
+    assert.deepEqual(calls.map(({ method }) => method), [
+        "revolut_find_payment", "revolut_cancel_payment", "revolut_poll_payment",
+    ]);
+});
+
 test("stale delete after cancellation is harmless and ordinary payments remain removable", async () => {
     const { order, line } = fixture();
     const cash = { uuid: "cash", payment_method_id: {} };
