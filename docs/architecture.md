@@ -12,7 +12,13 @@ Odoo owns cart authorization, register access, credentials, financial requests a
 
 Persisted attempts, references, dispatch claims and immutable financial snapshots distinguish undispatched requests from lost responses. Uncertain outcomes retain reservations; mutating requests are not automatically replayed. Concurrent status readers share the recorded observation.
 
-If the payment intent omits the payment ID and none is saved, the observing worker also reads the original Merchant order. One matching payment supplies a reference for the usual payment and report checks. A failed or cancelled intent alone cannot release a dispatched attempt. With no payment reference, release requires a cancelled order with an explicit empty payment list and a failed or cancelled intent. A pending order after cancellation remains blocked. Only one worker can claim cancellation for an attempt. Retrying a database write never repeats the provider request.
+If neither the payment intent nor the saved attempt has a payment ID, the observing worker checks the dedicated Merchant order. One matching payment supplies a reference for the usual payment and report checks. A failed or cancelled intent alone cannot release a dispatched attempt. Only one worker can claim cancellation for an attempt. A database retry never repeats the provider request.
+
+The server releases an unsuccessful dispatched attempt only with consistent evidence.
+
+- With no payment reference, the intent must be failed or cancelled and the order must be cancelled with a confirmed empty payment list. A pending order stays blocked in this case.
+- With a payment reference, the intent must be final and the pending or cancelled order must show exactly one matching payment with the same unsuccessful outcome as the payment detail. Odoo checks the order again on each negative observation, even if a later intent supplies the payment ID. A decline appears immediately while a pending or processing intent still blocks retry and alternative tenders.
+- When the order omits the payment list needed for either decision, Odoo reads `GET /api/orders/{order_id}/payments`. Missing, malformed, conflicting or ambiguous evidence keeps both reservations in place for reconciliation.
 
 Recovery retains the original company, register, Merchant authority, currency, amount, order and tender. Current configuration cannot redirect historical reconciliation. Backend-user register grants authorize interactive actions; employee selection only supplies attribution.
 

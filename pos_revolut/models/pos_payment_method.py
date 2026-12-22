@@ -620,7 +620,7 @@ class PosPaymentMethod(models.Model):
             raise UserError(_("The Revolut credential is not available on the Odoo server."))
         return secret
 
-    def _revolut_api_request(self, operation, method, path, **kwargs):
+    def _revolut_api_request(self, operation, method, path, *, response_type=dict, **kwargs):
         secret = self._revolut_authorized_operation_secret(operation)
         if not secret:
             raise UserError(_("The Revolut credential is not available on the Odoo server."))
@@ -642,7 +642,7 @@ class PosPaymentMethod(models.Model):
         if response.status_code in range(300, 400):
             raise ValueError("Revolut redirects are not accepted")
         payload = response.json()
-        if not isinstance(payload, dict):
+        if not isinstance(payload, response_type):
             raise ValueError("invalid Revolut response")
         return payload
 

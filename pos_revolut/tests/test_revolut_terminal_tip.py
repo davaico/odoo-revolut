@@ -557,6 +557,42 @@ class TestRevolutTerminalTip(TerminalTipFixtures, CommonPosTest):
                 self.assertFalse(result["retry_safe"])
                 self.assertEqual(self.financial_post_count(), 2)
 
+    def test_omitted_order_payments_require_fresh_list_for_tip_verification(self):
+        self.start_payment()
+        self.report_status = "completed"
+        payment = {"id": self.provider_payment_id, "state": "captured", "amount": self.gross_minor}
+        lists = iter(([payment], [], [payment]))
+
+        def response(method, url, **kwargs):
+            path = urlsplit(url).path
+            if path == f"/api/payment-intents/{self.provider_intent_id}":
+                intent = self.provider_response(method, url, **kwargs).json()
+                intent.pop("payment_id")
+                intent["state"] = "cancelled"
+                return self.response(intent)
+            if path == f"/api/orders/{self.provider_order_id}":
+                return self.response({
+                    "id": self.provider_order_id, "type": "payment", "state": "completed",
+                    "amount": self.gross_minor, "currency": self.order.currency_id.name,
+                    "location_id": self.method.revolut_location_id,
+                })
+            if path == f"/api/orders/{self.provider_order_id}/payments":
+                self.assertEqual(method, "GET")
+                return self.response(next(lists))
+            return self.provider_response(method, url, **kwargs)
+
+        self.request.side_effect = response
+        # The report check must fetch fresh evidence instead of reusing
+        # the discovery read if the second order response also omits payments.
+        uncertain = self.poll_payment()
+        self.assertTrue(uncertain["awaiting_tip_details"])
+        self.assertFalse(uncertain["retry_safe"])
+        self.assertEqual(uncertain["state"], "unresolved")
+        verified = self.poll_payment()
+        self.assertEqual(verified["state"], "verified")
+        self.assertEqual(verified["terminal_tip_minor"], self.tip_minor)
+        self.assertEqual(self.financial_post_count(), 2)
+
     def test_unexpected_successful_or_unfinished_order_payment_blocks_report(self):
         self.start_payment()
         self.report_status = "completed"
@@ -828,6 +864,13 @@ class TestRevolutTerminalTip(TerminalTipFixtures, CommonPosTest):
         original_provider = self.provider_response
 
         def contradictory_payment(method, url, **kwargs):
+            if urlsplit(url).path == f"/api/orders/{self.provider_order_id}":
+                return self.response({
+                    "id": self.provider_order_id, "type": "payment", "state": "completed",
+                    "amount": 10300, "currency": self.order.currency_id.name,
+                    "location_id": self.method.revolut_location_id,
+                    "payments": [{"id": self.provider_payment_id, "state": "captured", "amount": 10300}],
+                })
             if urlsplit(url).path == f"/api/payments/{self.provider_payment_id}":
                 return self.response({"id": self.provider_payment_id, "order_id": self.provider_order_id,
                     "amount": 10300, "currency": self.order.currency_id.name,

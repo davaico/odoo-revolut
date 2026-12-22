@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
     ForegroundTimeout, RevolutPaymentState, isRevolut, isRevolutRefund, paymentActions, orderActions,
-    paymentOutcome, paymentResponseSuccessful, restorePaymentLine,
+    paymentOutcome, paymentProgress, paymentResponseSuccessful, restorePaymentLine,
 } from "../src/app/revolut_payment_state.js";
 
 test("native saved refund sync must not report completion after losing verified references", async () => {
@@ -2835,10 +2835,10 @@ test("unconfirmed cancellation neither announces cancellation nor releases the p
 // Exercise the actual PaymentScreen override with native deletion's line lookup.
 function deletionScreen(order) {
     const source = readFileSync(new URL("../src/app/payment_revolut.js", import.meta.url), "utf8");
-    const method = source.slice(source.indexOf("    async deletePaymentLine("),
+    const method = source.slice(source.indexOf("    async sendPaymentCancel(line,"),
         source.indexOf("    async sendForceDone("));
-    const patch = new Function("paymentActions", "isRevolut", "isRevolutRefund",
-        `return { ${method} };`)(paymentActions, isRevolut, isRevolutRefund);
+    const patch = new Function("paymentActions", "isRevolut", "isRevolutRefund", "toRaw",
+        `return { ${method} };`)(paymentActions, isRevolut, isRevolutRefund, (record) => record);
     Object.setPrototypeOf(patch, {
         deletePaymentLine(uuid) {
             const target = this.paymentLines.find((line) => line.uuid === uuid);
@@ -2847,7 +2847,8 @@ function deletionScreen(order) {
         },
     });
     return { currentOrder: order, get paymentLines() { return this.currentOrder.payment_ids; },
-        deletePaymentLine: patch.deletePaymentLine };
+        pos: { paymentTerminalInProgress: true },
+        sendPaymentCancel: patch.sendPaymentCancel, deletePaymentLine: patch.deletePaymentLine };
 }
 
 test("stale delete after cancellation is harmless and ordinary payments remain removable", async () => {
@@ -2861,16 +2862,120 @@ test("stale delete after cancellation is harmless and ordinary payments remain r
     assert.deepEqual(order.payment_ids, []);
 });
 
-test("a pending delete cannot remove a replacement line after awaiting cancellation", async () => {
-    const { state, order, line } = fixture();
-    state.remember(line, { operation_id: 95, state: "pending" });
-    const screen = deletionScreen(order);
-    const replacement = { ...line, uiState: {} };
-    screen.sendPaymentCancel = async () => {
-        state.remember(line, { operation_id: 95, state: "cancelled", retry_safe: true });
-        order.payment_ids = [replacement];
-        return true;
-    };
-    await screen.deletePaymentLine(line.uuid);
-    assert.deepEqual(order.payment_ids, [replacement]);
+for (const direct of [true, false]) {
+    for (const replace of [true, false]) {
+        test(`${direct ? "Cancel" : "Delete"} removes only the original line after ${replace ? "replacement" : "confirmation"}`, async () => {
+            const response = deferred();
+            const { state, order, line, calls } = fixture({ call: () => response.promise });
+            line.payment_method_id.payment_terminal = { paymentState: state };
+            state.remember(line, { operation_id: 95, state: "pending" });
+            const screen = deletionScreen(order);
+            const action = direct ? screen.sendPaymentCancel(line) : screen.deletePaymentLine(line.uuid);
+            await tick();
+            assert.deepEqual(calls.map(({ method }) => method), ["revolut_cancel_payment"]);
+            const replacement = { ...line, payment_status: "pending", uiState: {} };
+            if (replace) order.payment_ids = [replacement];
+            response.resolve({ operation_id: 95, state: "cancelled", retry_safe: true });
+            await action;
+            assert.equal(screen.pos.paymentTerminalInProgress, false);
+            assert.deepEqual(order.payment_ids, replace ? [replacement] : []);
+        });
+    }
+}
+
+for (const cancel of [true, false]) {
+    test(`reloaded ${cancel ? "Cancel" : "Check status"} shows progress during both lookup and recovery`, async () => {
+        const lookup = deferred();
+        const recovery = deferred();
+        const { state, order, line, calls, clock } = savedUnstarted({
+            call: () => lookup.promise,
+            recoverPayment: () => recovery.promise,
+        });
+        const action = cancel ? state.screenCancel(order, line, () => {}, () => {})
+            : state.request(order, line, { checkOnly: true });
+        for (const step of [lookup, recovery]) {
+            await tick();
+            assert.equal(line.uiState.revolutSlowCheck, false);
+            clock.advance(3000);
+            await tick();
+            assert.equal(line.uiState.revolutSlowCheck, true);
+            assert.equal(paymentProgress(line).checking, true);
+            assert.equal(orderActions(order).blocksAlternativeTender, true);
+            assert.equal(paymentActions(line).canDelete, false);
+            step.resolve(step === lookup ? false : unstartedProof);
+        }
+        assert.equal(await action, cancel);
+        assert.equal(line.uiState.revolutSlowCheck, false);
+        assert.deepEqual(calls.map(({ method }) => method), ["revolut_find_payment"]);
+    });
+}
+
+for (const amount of [12.34, 5]) {
+    for (const conflict of ["revolut_start_refund", "revolut_poll_refund"]) {
+        test(`${conflict} conflict keeps a ${amount === 5 ? "partial" : "full"} refund locked without replay`, async () => {
+            const { state, order, line, calls, clock, errors } = fixture({
+                refund: true,
+                chooseAllocation: async () => ({ operationId: 10, amount }),
+                call(method) {
+                    if (method === "revolut_refund_sources") return [{ operation_id: 10, remaining_minor: 1234 }];
+                    if (method === conflict) throw { data: { name: "psycopg2.errors.SerializationFailure" } };
+                    if (method === "revolut_start_refund") return { operation_id: 97, state: "pending" };
+                    return false;
+                },
+            });
+            const request = state.request(order, line);
+            await tick();
+            clock.advance(1000);
+            assert.equal(await request, false);
+            assert.equal(line.amount, -amount);
+            assert.equal(calls.filter(({ method }) => method === "revolut_start_refund").length, 1);
+            assert.equal(calls.filter(({ method }) => method === conflict).length, 1);
+            assert.deepEqual(errors, ["interrupted"]);
+            assert.equal(orderActions(order).blocksAlternativeTender, true);
+            assert.equal(orderActions(order).blocksCheckout, true);
+            assert.equal(paymentActions(line).canDelete, false);
+            assert.equal(paymentActions(line).retrySafe, false);
+        });
+    }
+}
+
+for (const providerState of ["declined", "failed", "cancelled"]) {
+    test(`an open terminal with a ${providerState} payment keeps checking until late success`, async () => {
+        let polls = 0;
+        const { state, order, line, calls, errors, clock } = fixture({
+            call(method) {
+                if (method === "revolut_start_payment") return { operation_id: 98, state: "pending" };
+                if (method !== "revolut_poll_payment") return false;
+                return ++polls === 1
+                    ? { operation_id: 98, state: "pending", provider_state: providerState, retry_safe: false }
+                    : { operation_id: 98, state: "verified", payment_id: "pay-98", order_id: "order-98" };
+            },
+        });
+        const request = state.request(order, line);
+        await tick();
+        clock.advance(1000);
+        await tick();
+        assert.deepEqual(paymentProgress(line), {
+            received: false, declined: providerState === "declined", checking: true,
+        });
+        assert.deepEqual(errors, []);
+        assert.equal(paymentActions(line).retrySafe, false);
+        assert.equal(paymentActions(line).canDelete, false);
+        assert.equal(orderActions(order).blocksAlternativeTender, true);
+        assert.equal(orderActions(order).blocksCheckout, true);
+        clock.advance(1000);
+        assert.equal(await request, true);
+        assert.equal(line.transaction_id, "pay-98");
+        assert.equal(calls.filter(({ method }) => method === "revolut_start_payment").length, 1);
+    });
+}
+
+test("capture remains visible during an interrupted tip report and slow checks", () => {
+    const { state, line } = fixture();
+    state.remember(line, { operation_id: 99, state: "unresolved", awaiting_tip_details: true });
+    assert.deepEqual(paymentProgress(line), { received: true, declined: false, checking: true });
+    state.remember(line, { operation_id: 99, state: "pending", awaiting_tip_details: true });
+    assert.deepEqual(paymentProgress(line), { received: true, declined: false, checking: false });
+    line.uiState.revolutSlowCheck = true;
+    assert.deepEqual(paymentProgress(line), { received: true, declined: false, checking: true });
 });

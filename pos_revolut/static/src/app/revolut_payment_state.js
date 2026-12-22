@@ -102,6 +102,23 @@ export function orderActions(order) {
     };
 }
 
+export function paymentProgress(line) {
+    if (!isRevolut(line) || isRevolutRefund(line)) {
+        return {};
+    }
+    const snapshot = line.uiState.revolutSnapshot;
+    const received = Boolean(snapshot?.awaiting_tip_details);
+    // One card may be declined while the terminal can still accept payment.
+    // Only the server's final result may offer a retry or confirm cancellation.
+    const pendingFailure = snapshot?.state === "pending" && FINAL_FAILURE_STATES.has(snapshot.provider_state);
+    return {
+        received,
+        declined: !received && pendingFailure && snapshot.provider_state === "declined",
+        checking: pendingFailure || line.payment_status === "waitingCancel" ||
+            snapshot?.state === "unresolved" || line.uiState.revolutSlowCheck === true,
+    };
+}
+
 export function paymentOutcome(line) {
     const snapshot = line.uiState?.revolutSnapshot;
     if (canCompleteRevolutTender(line)) {
@@ -426,7 +443,7 @@ export class RevolutPaymentState {
             let result = line.uiState.revolutSnapshot;
             let discovered = false;
             if (!result?.operation_id) {
-                result = await this.clock.before(this.adapter.call(
+                result = await this.waitForPayment(line, this.adapter.call(
                     refund ? "revolut_find_refund" : "revolut_find_payment",
                     [[this.methodId], order.uuid, line.uuid, ...(!refund ? [this.sessionId] : [])]
                 ), deadline);
@@ -738,7 +755,7 @@ export class RevolutPaymentState {
         line.uiState.revolutRecoveredRetired = false;
         line.uiState.revolutStarted = true;
         line.uiState.revolutUndispatched = false;
-        const proof = await this.clock.before(this.adapter.recoverPayment(order, line), deadline);
+        const proof = await this.waitForPayment(line, this.adapter.recoverPayment(order, line), deadline);
         if (proof?.operation_id) {
             this.remember(line, proof);
             return proof;
@@ -966,7 +983,7 @@ export class RevolutPaymentState {
                 return false;
             }
             if (!line.uiState.revolutOperationId) {
-                const result = await this.clock.before(this.adapter.call("revolut_find_payment", [
+                const result = await this.waitForPayment(line, this.adapter.call("revolut_find_payment", [
                     [this.methodId], order.uuid, line.uuid,
                 ]), deadline);
                 if (!result && this.canRecoverPayment(order, line)) {

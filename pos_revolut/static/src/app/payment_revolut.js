@@ -3,7 +3,7 @@ import { _t } from "@web/core/l10n/translation";
 import { AlertDialog } from "@web/core/confirmation_dialog/confirmation_dialog";
 import { Dialog } from "@web/core/dialog/dialog";
 import { patch } from "@web/core/utils/patch";
-import { Component, useState } from "@odoo/owl";
+import { Component, toRaw, useState } from "@odoo/owl";
 import { PaymentScreenPaymentLines } from "@point_of_sale/app/screens/payment_screen/payment_lines/payment_lines";
 import { PaymentScreen } from "@point_of_sale/app/screens/payment_screen/payment_screen";
 import { TicketScreen } from "@point_of_sale/app/screens/ticket_screen/ticket_screen";
@@ -16,7 +16,7 @@ import { PaymentInterface } from "@point_of_sale/app/utils/payment/payment_inter
 import {
     RevolutPaymentState, canCompleteRevolutTender, isRevolut, isRevolutRefund, isSubmittedRefund,
     needsSavedSaleRecovery, orderActions,
-    paymentActions, paymentOutcome, paymentResponseSuccessful, restorePaymentLine,
+    paymentActions, paymentOutcome, paymentProgress, paymentResponseSuccessful, restorePaymentLine,
 } from "./revolut_payment_state";
 
 async function restoreRefundOriginals(pos, order) {
@@ -862,9 +862,11 @@ patch(PaymentScreen.prototype, {
                 }
             }
         );
+        // Different Owl components can wrap the same record in different proxies.
+        // A replacement record may reuse the UUID but must never inherit this cancel.
         if (safe && removeCancelled && line.uiState.revolutSnapshot?.state === "cancelled" &&
-            this.currentOrder === order && this.paymentLines.some((payment) =>
-                payment.uuid === line.uuid && paymentActions(payment).canDelete)) {
+            this.currentOrder === order && this.paymentLines.some((payment) => toRaw(payment) === toRaw(line)) &&
+            paymentActions(line).canDelete) {
             await this.deletePaymentLine(line.uuid);
         }
         return safe;
@@ -919,6 +921,7 @@ patch(PaymentScreen.prototype, {
 
 patch(PaymentScreenPaymentLines.prototype, {
     isSubmittedRefund,
+    revolutPaymentProgress: paymentProgress,
     revolutPaymentStatus(line) {
         if (paymentOutcome(line) === "checkout_restore_failed") {
             return isSubmittedRefund(line)

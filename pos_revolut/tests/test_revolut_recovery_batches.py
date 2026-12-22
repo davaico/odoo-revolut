@@ -94,6 +94,7 @@ class TestRevolutRecoveryBatches(TransactionCase):
                     "intent_id": intent_id, "payment_id": payment_id,
                     "currency_id": config.currency_id.id,
                     "currency_code": config.currency_id.name,
+                    "location_id": method.revolut_location_id,
                 })
                 self.payment_ids.append(operation.id)
                 self.payloads[f"/api/payment-intents/{intent_id}"] = {
@@ -269,8 +270,14 @@ class TestRevolutRecoveryBatches(TransactionCase):
                     self.assertEqual(result["state"], "pending")
                     self.assertFalse(result["retry_safe"])
                 payload["state"] = final
+                self.payloads[f"/api/orders/{payment['order_id']}"] = {
+                    "id": payment["order_id"], "type": "payment", "state": "pending",
+                    "location_id": payment["location_id"], "currency": payment["currency_code"],
+                    "amount": 1234, "payments": [{"id": payment["payment_id"], "amount": 1234, "state": final}],
+                }
                 result = self._poll(payment)
                 self.assertEqual(result["state"], final)
+                self.assertTrue(self.request.call_args.args[1].endswith(f"/api/orders/{payment['order_id']}"))
                 self.assertTrue(result["retry_safe"])
                 self.assertEqual(result["operation_id"], payment["id"])
                 self.assertEqual(result["payment_id"], payment["payment_id"])
