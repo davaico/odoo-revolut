@@ -41,13 +41,17 @@ to the neutralization guard and normal permissions.
 
 Persisted attempts, references, dispatch claims and immutable financial snapshots distinguish undispatched requests from lost responses. Uncertain outcomes retain reservations; mutating requests are not automatically replayed. Concurrent status readers share the recorded observation.
 
-If neither the payment intent nor the saved attempt has a payment ID, the observing worker checks the dedicated Merchant order. One matching payment supplies a reference for the usual payment and report checks. A failed or cancelled intent alone cannot release a dispatched attempt. Only one worker can claim cancellation for an attempt. A database retry never repeats the provider request.
+If the intent has no payment ID, Odoo checks the dedicated Merchant order. An omitted payment list triggers `GET /api/orders/{order_id}/payments`, even for a pending order. A payment found only on the order stays provisional across pending responses, timeouts and reloads. A confirmed decline can be displayed while the intent is active without permanently linking that card to the intent. A reference supplied by the intent is immutable.
 
-The server releases an unsuccessful dispatched attempt only with consistent evidence.
+A cashier can cancel a freshly observed pending intent with no payment in progress, including after a confirmed decline. A processing intent cannot be cancelled. The server claims the request once and reconciles the result before releasing the order or terminal. A database retry never repeats the provider request.
 
-- With no payment reference, the intent must be failed or cancelled and the order must be cancelled with a confirmed empty payment list. A pending order stays blocked in this case.
-- With a payment reference, the intent must be final and the pending or cancelled order must show exactly one matching payment with the same unsuccessful outcome as the payment detail. Odoo checks the order again on each negative observation, even if a later intent supplies the payment ID. A decline appears immediately while a pending or processing intent still blocks retry and alternative tenders.
-- When the order omits the payment list needed for either decision, Odoo reads `GET /api/orders/{order_id}/payments`. Missing, malformed, conflicting or ambiguous evidence keeps both reservations in place for reconciliation.
+| Evidence | Checkout decision |
+| --- | --- |
+| Failed or cancelled intent, cancelled order, confirmed empty payment list, no outstanding payment reference | Release the attempt for removal or explicit retry. |
+| Final intent and exactly one unsuccessful payment on a pending or cancelled order | Release only when the payment detail agrees on ID, state, currency and gross amount. A terminal-selected tip on a declined card creates no tip or refund allowance. |
+| Pending or processing intent with a confirmed decline | Display the decline, keep checking and block replacement tenders. |
+| Merchant order or matching payment has indicated capture | A later negative result cannot release the reservations. Require payment and report verification before completing the sale. |
+| Missing, conflicting or ambiguous evidence | Keep both reservations for reconciliation. A pending order with no payment after cancellation may need manager follow-up. |
 
 Recovery retains the original company, register, Merchant authority, currency, amount, order and tender. Current configuration cannot redirect historical reconciliation. Backend-user register grants authorize interactive actions; employee selection only supplies attribution.
 

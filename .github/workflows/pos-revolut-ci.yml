@@ -59,6 +59,16 @@ jobs:
             /pos_revolut:TestRevolutPaymentObservation.test_final_cancelled_payment_allows_retry_on_matching_pending_order
             /pos_revolut:TestRevolutPaymentObservation.test_failed_intent_stays_locked_until_late_order_capture
             /pos_revolut:TestRevolutPaymentObservation.test_completed_order_cannot_be_released_by_conflicting_decline
+            /pos_revolut:TestRevolutPaymentObservation.test_pending_order_omitting_payments_reports_decline_on_first_poll
+            /pos_revolut:TestRevolutPaymentObservation.test_cancel_pending_intent_after_provisional_decline_dispatches_once
+            /pos_revolut:TestRevolutPaymentObservation.test_processing_intent_with_provisional_decline_cannot_be_cancelled
+            /pos_revolut:TestRevolutPaymentObservation.test_completed_intent_can_verify_new_card_after_provisional_decline
+            /pos_revolut:TestRevolutPaymentObservation.test_matching_tipped_decline_allows_retry_without_projecting_tip
+            /pos_revolut:TestRevolutPaymentObservation.test_stale_decline_cannot_erase_previous_order_capture
+            /pos_revolut:TestRevolutPaymentObservation.test_incomplete_capture_cannot_be_erased_by_later_decline
+            /pos_revolut:TestRevolutPaymentObservation.test_completed_order_survives_lost_payment_list_and_empty_cancel
+            /pos_revolut:TestRevolutPaymentObservation.test_tipped_decline_needs_exact_order_and_detail_amounts
+            /pos_revolut:TestRevolutPaymentObservation.test_pending_intent_cannot_cancel_while_payment_is_still_processing
             /pos_revolut:TestRevolutPaymentObservation.test_session_conflict_retries_local_writes_without_replaying_cancel
             /pos_revolut:TestRevolutOrderSettlement.test_unresolved_operation_blocks_payment_method_substitution
             /pos_revolut:TestRevolutOrderSettlement.test_verified_payment_settles_once_and_stores_references
