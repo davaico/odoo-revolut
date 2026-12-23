@@ -871,12 +871,13 @@ def main(
                 raise DeploymentError(
                     "Another POS Revolut deployment is running."
                 ) from error
-            report = deployment.execute()
+            try:
+                report = deployment.execute()
+            finally:
+                args.archive.unlink(missing_ok=True)
     except (DeploymentError, OSError) as error:
         print(f"Deployment failed: {error}", file=stderr)
         return 1
-    finally:
-        args.archive.unlink(missing_ok=True)
     print(report, end="" if report.endswith("\n") else "\n", file=stdout)
     return 0
 

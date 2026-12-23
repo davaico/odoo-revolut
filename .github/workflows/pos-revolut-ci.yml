@@ -73,6 +73,7 @@ jobs:
             /pos_revolut:TestRevolutPaymentObservation.test_session_conflict_retries_local_writes_without_replaying_cancel
             /pos_revolut:TestRevolutOrderSettlement.test_unresolved_operation_blocks_payment_method_substitution
             /pos_revolut:TestRevolutOrderSettlement.test_verified_payment_settles_once_and_stores_references
+            /pos_revolut:TestRevolutCartAuthority.test_checkout_waits_for_confirmed_revolut_payment
             /pos_revolut:TestRevolutOrderSettlement.test_unsuccessful_attempts_cannot_settle_a_sale
             /pos_revolut:TestRevolutRefund.test_full_refund_requires_verified_completion
             /pos_revolut:TestRefundSessionClose.test_employee_closes_saved_accepted_return_from_another_user

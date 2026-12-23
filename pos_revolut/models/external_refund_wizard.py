@@ -10,11 +10,18 @@ from .return_allocation import ReturnAllocation
 class ExternalRefundWizard(models.TransientModel):
     _name = "pos.revolut.external.refund.wizard"
     _description = "Complete an external Revolut refund"
+    _inherit = "pos.revolut.register.worklist.mixin"
+
+    # Apply source rules to transient searches and reads, including cached
+    # forms whose manager has since lost access to the register.
+    _revolut_register_paths = (
+        ("refund_id", "pos.revolut.refund.operation", False),
+    )
 
     refund_id = fields.Many2one("pos.revolut.refund.operation", required=True, readonly=True)
-    original_order_id = fields.Many2one(related="refund_id.original_order_id")
-    currency_id = fields.Many2one(related="refund_id.currency_id")
-    amount = fields.Monetary(related="refund_id.amount")
+    original_order_id = fields.Many2one(related="refund_id.original_order_id", compute_sudo=False)
+    currency_id = fields.Many2one(related="refund_id.currency_id", compute_sudo=False)
+    amount = fields.Monetary(related="refund_id.amount", compute_sudo=False)
     disposition = fields.Selection([
         ("products", "Select returned products"),
         ("existing", "Associate an existing native return"),
@@ -30,6 +37,10 @@ class ExternalRefundWizard(models.TransientModel):
     requires_components = fields.Boolean(readonly=True)
     reason = fields.Text(string="Reason no products were returned")
     correction_move_id = fields.Many2one("account.move", string="Posted native correction")
+
+    @api.constrains("refund_id")
+    def _check_source_access(self):
+        self.check_access("read")
 
     @api.depends("refund_id", "association_line_ids.refund_id")
     def _compute_eligible_returns(self):
@@ -154,32 +165,53 @@ class ExternalRefundWizard(models.TransientModel):
 class ExternalRefundLine(models.TransientModel):
     _name = "pos.revolut.external.refund.line"
     _description = "Confirm returned original products"
+    _inherit = "pos.revolut.register.worklist.mixin"
+
+    _revolut_register_paths = (
+        ("wizard_id", "pos.revolut.external.refund.wizard", False),
+        ("original_line_id", "pos.order.line", False),
+        ("original_line_id.order_id", "pos.order", False),
+    )
 
     wizard_id = fields.Many2one("pos.revolut.external.refund.wizard", required=True, ondelete="cascade")
     original_line_id = fields.Many2one("pos.order.line", required=True, readonly=True)
-    product_id = fields.Many2one(related="original_line_id.product_id")
-    purchased_quantity = fields.Float(related="original_line_id.qty")
-    returned_quantity = fields.Float(related="original_line_id.refunded_qty")
-    currency_id = fields.Many2one(related="original_line_id.currency_id")
-    original_amount = fields.Monetary(related="original_line_id.price_subtotal_incl")
+    product_id = fields.Many2one(related="original_line_id.product_id", compute_sudo=False)
+    purchased_quantity = fields.Float(related="original_line_id.qty", compute_sudo=False)
+    returned_quantity = fields.Float(related="original_line_id.refunded_qty", compute_sudo=False)
+    currency_id = fields.Many2one(related="original_line_id.currency_id", compute_sudo=False)
+    original_amount = fields.Monetary(related="original_line_id.price_subtotal_incl", compute_sudo=False)
     quantity = fields.Float(string="Quantity returned now", digits="Product Unit")
     lot_names = fields.Text(string="Original lot / serial names (one per line)")
+
+    @api.constrains("wizard_id", "original_line_id")
+    def _check_source_access(self):
+        self.check_access("read")
 
 
 class ExternalRefundAssociationLine(models.TransientModel):
     _name = "pos.revolut.external.refund.association.line"
     _description = "Associate an external refund with its existing card reimbursement"
+    _inherit = "pos.revolut.register.worklist.mixin"
+
+    _revolut_register_paths = (
+        ("wizard_id", "pos.revolut.external.refund.wizard", False),
+        ("refund_id", "pos.revolut.refund.operation", False),
+    )
 
     wizard_id = fields.Many2one("pos.revolut.external.refund.wizard", required=True, ondelete="cascade")
     refund_id = fields.Many2one("pos.revolut.refund.operation", required=True, string="External refund")
     payment_id = fields.Many2one("pos.payment", string="Existing card reimbursement")
     eligible_payment_ids = fields.Many2many("pos.payment", compute="_compute_eligible_payments")
-    payment_method_id = fields.Many2one(related="refund_id.payment_method_id")
-    currency_id = fields.Many2one(related="refund_id.currency_id")
-    amount = fields.Monetary(related="refund_id.amount")
+    payment_method_id = fields.Many2one(related="refund_id.payment_method_id", compute_sudo=False)
+    currency_id = fields.Many2one(related="refund_id.currency_id", compute_sudo=False)
+    amount = fields.Monetary(related="refund_id.amount", compute_sudo=False)
     requires_components = fields.Boolean(compute="_compute_requires_components")
     base_amount = fields.Monetary(string="Product/base reimbursement")
     tip_amount = fields.Monetary(string="Terminal tip reimbursement")
+
+    @api.constrains("wizard_id", "refund_id")
+    def _check_source_access(self):
+        self.check_access("read")
 
     @api.depends("refund_id", "wizard_id.return_order_id", "wizard_id.eligible_return_order_ids")
     def _compute_eligible_payments(self):
