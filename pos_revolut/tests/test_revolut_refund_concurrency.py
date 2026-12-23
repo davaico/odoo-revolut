@@ -1,6 +1,7 @@
 """Refund RPC safety across real, independently committed transactions."""
 
 import os
+import traceback
 from copy import deepcopy
 from threading import Barrier, Event, RLock, Thread, current_thread
 from unittest.mock import Mock, patch
@@ -40,7 +41,10 @@ class TestRevolutRefundConcurrency(TransactionCase):
                 "auto_validate_terminal_payment": True,
                 "payment_method_ids": [Command.link(method.id)],
             })
-            session = env["pos.session"].create({"config_id": config.id, "state": "opened"})
+            # A directly opened session can otherwise share the "/" accounting reference.
+            session = env["pos.session"].create({
+                "config_id": config.id, "state": "opened", "name": f"Refund test {self.order_uuid}",
+            })
             product = env["product.product"].create({
                 "name": "Refund concurrency product", "list_price": 12.34,
                 "available_in_pos": True, "taxes_id": [Command.clear()],
@@ -78,6 +82,11 @@ class TestRevolutRefundConcurrency(TransactionCase):
             # The production ORM boundary owns the linkage, even in fixtures.
             order = env["pos.order"].create(order_values)
             self.assertEqual(operation.pos_order_id, order)
+            self.accounting_context = (
+                f"method={method.type}, journal={method.journal_id.type or 'none'}, "
+                f"split={method.split_transactions}, POS journal={config.journal_id.type}, "
+                f"chart={env.company.chart_template}"
+            )
             self.method_id, self.session_id = method.id, session.id
             self.source_id, self.credential_id = operation.id, operation.credential_id.id
             operation.credential_id.write({"next_refund_discovery_at": "2100-01-01"})
@@ -199,7 +208,12 @@ class TestRevolutRefundConcurrency(TransactionCase):
             try:
                 results.append(task())
             except Exception as error:
-                errors.append(error)
+                # Keep the call path without exception payloads, source text or locals.
+                frames = "\n".join(
+                    f"  {frame.f_globals.get('__name__', '?')}:{lineno} in {frame.f_code.co_name}"
+                    for frame, lineno in traceback.walk_tb(error.__traceback__)
+                )
+                errors.append(f"{current_thread().name}: {type(error).__name__}\n{frames}")
 
         workers = [Thread(target=run, args=(task,), name=name, daemon=True)
                    for name, task in tasks]
@@ -209,14 +223,31 @@ class TestRevolutRefundConcurrency(TransactionCase):
                 worker.start()
             for worker in workers:
                 worker.join(timeout=20)
-        self.assertFalse(any(worker.is_alive() for worker in workers), "RPC worker deadlocked")
-        self.assertFalse(errors, repr(errors))
+        for worker in workers:
+            if worker.is_alive():
+                errors.append(f"{worker.name}: RPC worker deadlocked")
+        if errors:
+            self.fail("\n".join([self.accounting_context, *errors]))
         return results
+
+    def test_worker_failure_reports_origin_without_sensitive_values(self):
+        def fail_in_accounting():
+            raise UserError("private-test-value")
+
+        with self.assertRaises(AssertionError) as failure:
+            self._run_workers([("close", fail_in_accounting), ("settle", fail_in_accounting)])
+        message = str(failure.exception)
+        for worker in ("close", "settle"):
+            self.assertIn(f"{worker}: UserError", message)
+        self.assertIn(__name__, message)
+        self.assertEqual(message.count("in fail_in_accounting"), 2)
+        self.assertIn(self.accounting_context, message)
+        self.assertNotIn("private-test-value", message)
 
     def _posts(self):
         return [call for call in self.request.call_args_list if call.args[0] == "POST"]
 
-    def _race_refund_closure(self, *, settle):
+    def _check_refund_closure(self, *, second_worker):
         def http(method, url, **kwargs):
             if method == "POST":
                 return self._refund("processing")
@@ -227,7 +258,7 @@ class TestRevolutRefundConcurrency(TransactionCase):
         self.request.side_effect = http
         started = self._start()
         self.assertTrue(started["submitted"])
-        overlap = Barrier(2)
+        overlap = Barrier(2 if second_worker else 1)
 
         def close():
             with self.registry.cursor() as cursor:
@@ -245,25 +276,38 @@ class TestRevolutRefundConcurrency(TransactionCase):
             return self._rpc("revolut_poll_refund", started["operation_id"],
                              self.order_uuid, self.line_uuid)
 
-        results = self._run_workers([("close", close), ("settle" if settle else "second-close",
-                                                        reconcile if settle else close)])
+        tasks = [("close", close)]
+        if second_worker:
+            tasks.append((second_worker, reconcile if second_worker == "settle" else close))
+        results = self._run_workers(tasks)
         self.assertEqual(sum(result.get("successful") is True for result in results), 1, results)
         with self.registry.cursor() as cursor:
             env = api.Environment(cursor, SUPERUSER_ID, self.context)
             refund = env["pos.revolut.refund.operation"].browse(started["operation_id"])
-            self.assertEqual(refund.pos_session_id.state, "closed")
-            self.assertEqual(refund.state, "verified" if settle else "pending")
+            session = refund.pos_session_id
+            self.assertEqual(session.state, "closed")
+            closing_moves = env["account.move"].search([
+                ("journal_id", "=", session.config_id.journal_id.id),
+                ("ref", "=", session.name),
+                ("state", "=", "posted"),
+            ])
+            self.assertTrue(session.move_id)
+            self.assertEqual(closing_moves, session.move_id)
+            self.assertEqual(refund.state, "verified" if second_worker == "settle" else "pending")
             self.assertIn(refund.pos_order_id.state, {"paid", "done"})
             self.assertEqual(refund.pos_order_id.payment_ids, refund.pos_payment_id)
             self.assertEqual(refund.pos_payment_id.transaction_id, self.provider_refund)
             self.assertEqual(refund.pos_order_id.uuid, self.order_uuid)
         self.assertEqual(len(self._posts()), 1)
 
+    def test_single_close_posts_submitted_refund_once(self):
+        self._check_refund_closure(second_worker=None)
+
     def test_two_closing_requests_post_submitted_refund_once(self):
-        self._race_refund_closure(settle=False)
+        self._check_refund_closure(second_worker="second-close")
 
     def test_settlement_during_closing_posts_submitted_refund_once(self):
-        self._race_refund_closure(settle=True)
+        self._check_refund_closure(second_worker="settle")
 
     def test_simultaneous_same_return_dispatches_one_refund(self):
         barrier, replay_finished = Barrier(2), Event()
