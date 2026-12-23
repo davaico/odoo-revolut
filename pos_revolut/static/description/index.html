@@ -111,7 +111,7 @@
                 <div class="h-100 p-4" style="background-color: #f4f5f6; border-radius: 20px;">
                     <p style="margin: 0 0 14px 0;"><span style="display: inline-block; padding: 4px 10px; border-radius: 999px; background-color: #ffffff; color: #4a4f57; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;">Security</span></p>
                     <h3 style="margin: 0 0 8px 0; color: #191c1f; font-family: Arial, Helvetica, sans-serif; font-size: 19px; font-weight: 700; letter-spacing: -0.01em;">Server-side credentials</h3>
-                    <p style="margin: 0; font-size: 15px;">Merchant secrets remain in the server environment. Company authority and register access are controlled in the backend.</p>
+                    <p style="margin: 0; font-size: 15px;">Odoo uses Merchant keys server-side, with a choice of database storage or deployment environment variables. Company authority and register access are controlled in the backend.</p>
                 </div>
             </div>
         </div>
@@ -195,7 +195,7 @@
                 <div class="h-100 p-4" style="border: 1px solid #e5e5e5; border-radius: 20px;">
                     <p style="margin: 0 0 12px 0; color: #6b7079; font-size: 14px; font-weight: 700; letter-spacing: 0.06em; line-height: 1;">02</p>
                     <h3 style="margin: 0 0 8px 0; color: #191c1f; font-family: Arial, Helvetica, sans-serif; font-size: 19px; font-weight: 700; letter-spacing: -0.01em;">Authorize your Merchant credentials</h3>
-                    <p style="margin: 0; font-size: 15px;">Store the secret in a server environment variable beginning with <code style="padding: 2px 6px; border-radius: 6px; background-color: #eceef1; color: #191c1f; font-size: 13px;">ODOO_REVOLUT_SECRET_</code>. As administrator, authorize its reference for the company and environment under Revolut Merchant Authorities.</p>
+                    <p style="margin: 0; font-size: 15px;">In Revolut Merchant Authorities, authorize a reference beginning with <code style="padding: 2px 6px; border-radius: 6px; background-color: #eceef1; color: #191c1f; font-size: 13px;">ODOO_REVOLUT_SECRET_</code> for your company and Revolut environment. Choose Database for Odoo.sh or Environment variable if your deployment supplies the key to every Odoo worker. Database backups include stored keys.</p>
                 </div>
             </div>
             <div class="col-md-6 mb-4">

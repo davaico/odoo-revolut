@@ -255,13 +255,16 @@ class PosRevolutPaymentOperation(models.Model):
     def _cron_reconcile_payments(self, batch_size=50):
         # Missing provider IDs require authoritative manual association. They
         # must never cause a replacement order or intent dispatch.
+        domain = [
+            ("state", "in", ["pending", "unresolved", "dispatching_intent"]),
+            ("revolut_order_id", "!=", False),
+            ("revolut_payment_intent_id", "!=", False),
+            ("next_reconcile_at", "<=", fields.Datetime.now()),
+        ]
+        if self.env["pos.payment.method"]._revolut_environment_blocked("production"):
+            domain.append(("environment", "=", "sandbox"))
         operations = self.sudo().search(
-            [
-                ("state", "in", ["pending", "unresolved", "dispatching_intent"]),
-                ("revolut_order_id", "!=", False),
-                ("revolut_payment_intent_id", "!=", False),
-                ("next_reconcile_at", "<=", fields.Datetime.now()),
-            ],
+            domain,
             order="next_reconcile_at, id",
             limit=max(1, min(int(batch_size), 50)),
         )

@@ -8,6 +8,7 @@ import requests
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError, ValidationError
+from odoo.service.model import call_kw
 from odoo.tests.common import TransactionCase, new_test_user
 
 
@@ -47,13 +48,13 @@ class TestRevolutCredentialAuthority(TransactionCase):
         })
 
     @classmethod
-    def _method(cls, company, reference):
+    def _method(cls, company, reference, environment="sandbox"):
         return cls.env["pos.payment.method"].create({
             "name": f"Merchant authority {company.id}",
             "company_id": company.id,
             "payment_method_type": "terminal",
             "use_payment_terminal": "revolut",
-            "revolut_environment": "sandbox",
+            "revolut_environment": environment,
             "revolut_location_id": str(uuid4()),
             "revolut_terminal_id": str(uuid4()),
             "revolut_fulfilment_type": "eat_in",
@@ -114,6 +115,89 @@ class TestRevolutCredentialAuthority(TransactionCase):
         self.assertEqual(
             self.env["pos.revolut.merchant.credential"].sudo().search_count([]), authority_count,
         )
+
+    def test_database_authority_connects_on_odoo_sh_without_an_environment_key(self):
+        reference = "ODOO_REVOLUT_SECRET_DATABASE_TEST"
+        secret = "synthetic-merchant-key"
+        authorities = self.env["pos.revolut.merchant.credential"].with_user(
+            self.env.ref("base.user_admin")
+        )
+        with self.assertLogs("odoo.service.model", level="DEBUG") as rpc_log:
+            saved, = call_kw(authorities, "web_save", [[], {
+                "company_id": self.company.id,
+                "environment": "sandbox",
+                "secret_reference": reference,
+                "source": "database",
+                "secret_key_input": secret,
+            }], {"specification": {"source": {}, "secret_key_input": {}}})
+        self.assertIn("[credential arguments redacted]", "\n".join(rpc_log.output))
+        self.assertNotIn(secret, "\n".join(rpc_log.output))
+        self.assertFalse(saved["secret_key_input"])
+        authority = authorities.browse(saved["id"])
+        with self.assertRaises(AccessError):
+            authority.read(["secret_key"])
+        with self.assertRaises(AccessError):
+            authority.with_user(self.manager).read(["secret_key_input"])
+        with self.assertRaises(ValidationError):
+            authority.write({"secret_key_input": "replacement"})
+
+        method = self._method(self.company, reference)
+        operation = self._operation(method)
+        snapshot = {
+            "credential_operation_id": operation.id,
+            "environment": operation.environment,
+            "secret_reference": operation.secret_reference,
+        }
+        response = Mock(status_code=200)
+        response.json.return_value = {"terminals": [{
+            "id": method.revolut_terminal_id, "online": True,
+        }]}
+        response.iter_content.return_value = [b"{}"]
+        with patch.dict(os.environ, {"ODOO_STAGE": "staging"}), patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.get",
+            return_value=response,
+        ) as request_get, patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+            return_value=response,
+        ) as request:
+            os.environ.pop(reference, None)
+            result = method.with_user(self.manager).action_revolut_check_connection()
+            # A matching variable cannot override the selected Database source.
+            os.environ[reference] = "different-environment-key"
+            method._revolut_api_request(snapshot, "GET", "/api/orders")
+            method._revolut_report_request(snapshot, "GET", "/api/report-runs")
+        self.assertEqual(result["params"]["type"], "success")
+        self.assertEqual(
+            request_get.call_args.kwargs["headers"]["Authorization"], f"Bearer {secret}",
+        )
+        self.assertNotIn(secret, repr(result))
+        self.assertEqual(
+            [call.kwargs["headers"]["Authorization"] for call in request.call_args_list],
+            [f"Bearer {secret}"] * 2,
+        )
+
+    def test_odoo_sh_test_workers_block_live_connections_and_frozen_operations(self):
+        method = self._method(self.company, "ODOO_REVOLUT_SECRET_LIVE_TEST", "production")
+        operation = self._operation(method)
+        snapshot = {
+            "credential_operation_id": operation.id,
+            "environment": operation.environment,
+            "secret_reference": operation.secret_reference,
+        }
+        with patch.dict(os.environ, {operation.secret_reference: "synthetic-live-key"}), patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.get",
+        ) as request_get, patch(
+            "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
+        ) as request:
+            for stage in ("dev", "staging", "", "support"):
+                with self.subTest(stage=stage):
+                    os.environ["ODOO_STAGE"] = stage
+                    with self.assertRaisesRegex(UserError, "Production Revolut access is disabled"):
+                        method.with_user(self.manager).action_revolut_check_connection()
+                    with self.assertRaisesRegex(UserError, "Production Revolut access is disabled"):
+                        method._revolut_api_request(snapshot, "GET", "/api/orders")
+            request_get.assert_not_called()
+            request.assert_not_called()
 
     @patch.dict(os.environ, {
         "ODOO_REVOLUT_SECRET_COMPANY_A_TEST": "private-a",

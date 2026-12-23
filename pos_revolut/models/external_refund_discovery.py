@@ -80,10 +80,13 @@ class RefundDiscovery(models.Model):
     def _cron_discover_external_refunds(self, batch_size=1):
         # One credential/window per ordinary cron call, fairly ordered. Every
         # retry uses a fresh transaction; provider requests are GET only.
-        sources = self.env["pos.revolut.payment.operation"].sudo().search([
+        domain = [
             ("state", "=", "verified"), ("credential_id", "!=", False),
-            ("revolut_order_id", "!=", False),
-        ])
+            ("revolut_order_id", "!=", False), ("credential_id.revoked", "=", False),
+        ]
+        if self.env["pos.payment.method"]._revolut_environment_blocked("production"):
+            domain.append(("environment", "=", "sandbox"))
+        sources = self.env["pos.revolut.payment.operation"].sudo().search(domain)
         credentials = sources.credential_id.filtered(
             lambda item: not item.next_refund_discovery_at
             or item.next_refund_discovery_at <= fields.Datetime.now()
@@ -146,6 +149,7 @@ class RefundDiscovery(models.Model):
             return
         anchor = sources[0]
         method = anchor.payment_method_id.sudo().with_company(anchor.company_id)
+        method._revolut_check_environment_access(anchor.environment)
         authority = {"credential_operation_id": anchor.id,
                      "environment": anchor.environment, "secret_reference": anchor.secret_reference}
         now = fields.Datetime.now()

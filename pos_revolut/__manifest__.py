@@ -1,6 +1,6 @@
 {
     "name": "POS Revolut",
-    "version": "19.0.1.18.28",
+    "version": "19.0.1.18.29",
     "category": "Sales/Point of Sale",
     "summary": "Configure a Revolut payment terminal for Point of Sale",
     "description": """
@@ -12,7 +12,11 @@ Checkout completes after payment verification and native Odoo validation.
 Requires an administered Odoo server, a Revolut Merchant account, authorized
 Merchant API credentials, an online compatible terminal in Pay at Counter mode,
 and permissions for terminal operations and payments_report creation, polling
-and download. Retail requires point_of_sale. Restaurant registers also require pos_restaurant
+and download. System administrators can configure a Database credential on
+Odoo.sh, or use a server environment variable on deployments that support it.
+Database credentials are included in backups. Live Revolut access is blocked in
+Odoo.sh test builds and neutralized databases.
+Retail requires point_of_sale. Restaurant registers also require pos_restaurant
 and the matching pos_revolut_restaurant_integration addon. Verified runtime:
 Odoo Community 19.0.20260908 and PostgreSQL 16.14. Other builds and Enterprise
 have not been verified.
