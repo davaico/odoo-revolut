@@ -230,6 +230,32 @@ class TestExternalNativeReturns(TestExternalRefunds):
         self.assertEqual(refund.native_reconciliation_status, "native_completed")
         self.request.assert_not_called()
 
+    def test_manager_wizard_tracks_register_access(self):
+        refund = self._discover([self._external("completed", amount=1234)])
+        manager = self._mutation_actor()
+        self.request.reset_mock()
+        action = refund.with_user(manager).action_open_native_completion()
+        wizard = self.env["pos.revolut.external.refund.wizard"].with_user(manager).browse(action["res_id"])
+        form_fields = (
+            (wizard, "amount", refund.amount),
+            (wizard.line_ids, "original_amount", self.original.lines.price_subtotal_incl),
+            (wizard.association_line_ids, "amount", refund.amount),
+        )
+        for record, field, amount in form_fields:
+            self.assertEqual(record.read([field])[0][field], amount)
+
+        register = self.session.config_id.sudo()
+        register.write({"revolut_user_ids": [Command.unlink(manager.id)]})
+        for record, field, _amount in form_fields:
+            with self.assertRaises(AccessError):
+                record.read([field])
+            self.assertFalse(record.search([("id", "=", record.id)]))
+
+        register.write({"revolut_user_ids": [Command.link(manager.id)]})
+        for record, field, amount in form_fields:
+            self.assertEqual(record.read([field])[0][field], amount)
+        self.request.assert_not_called()
+
     def test_bound_pending_external_return_prevents_session_closure(self):
         refund = self._discover([self._external(amount=1234)])
         self._prepare(refund)
