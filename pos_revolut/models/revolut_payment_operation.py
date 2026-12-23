@@ -25,6 +25,18 @@ _PAYMENT_PENDING_STATES = (
 )
 
 
+def _payment_record_defaults(model, field_names):
+    # Financial records use their declared defaults, including when a cashier
+    # starts the operation. Neither request nor saved user defaults apply.
+    defaults = {}
+    for name in field_names:
+        field = model._fields.get(name)
+        if field and field.default:
+            value = field.convert_to_cache(field.default(model), model, validate=False)
+            defaults[name] = field.convert_to_write(value, model)
+    return defaults
+
+
 def matches_payment_intent(intent, intent_id, order_id):
     """Check before order discovery and again against the locked attempt."""
     return (intent.get("id") == intent_id and intent.get("order_id") == order_id
@@ -45,6 +57,10 @@ class PosRevolutPaymentOperation(models.Model):
     _inherit = ["pos.revolut.financial.operation.mixin"]
     _description = "Revolut POS Payment Operation"
     _order = "id desc"
+
+    @api.model
+    def default_get(self, fields_list):
+        return _payment_record_defaults(self, fields_list)
 
     payment_method_id = fields.Many2one(
         "pos.payment.method", required=True, ondelete="restrict", index=True
@@ -750,6 +766,10 @@ class PosRevolutPaymentDispatch(models.Model):
     _name = "pos.revolut.payment.dispatch"
     _description = "Revolut POS Mutating Dispatch Claim"
     _order = "id desc"
+
+    @api.model
+    def default_get(self, fields_list):
+        return _payment_record_defaults(self, fields_list)
 
     operation_id = fields.Many2one(
         "pos.revolut.payment.operation",

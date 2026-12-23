@@ -756,6 +756,58 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
         self.assertEqual(started['state'],'pending')
         self.assertEqual(self.order.revolut_authorization_id.sudo()._response()['remaining_minor'],4000)
 
+    def test_checkout_waits_for_confirmed_revolut_payment(self):
+        tender = self.saved_tender()
+        prepared = self.prepare()
+        self.provider()
+
+        operation_model = type(self.env['pos.revolut.payment.operation'])
+        create_operation = operation_model.create
+
+        def create_without_form_defaults(operations, values):
+            self.assertNotIn('default_checkout_note', operations.env.context)
+            return create_operation(operations, values)
+
+        defaults_model = type(self.env['ir.default'])
+        get_saved_defaults = defaults_model._get_model_defaults
+
+        def check_default_scope(defaults, model_name, *args, **kwargs):
+            self.assertNotIn(model_name, ('pos.revolut.payment.operation', 'pos.revolut.payment.dispatch'))
+            return get_saved_defaults(defaults, model_name, *args, **kwargs)
+
+        method = self.method.with_context(default_checkout_note='New checkout')
+        with (
+            patch.object(operation_model, 'create', create_without_form_defaults),
+            patch.object(defaults_model, '_get_model_defaults', check_default_scope),
+            patch.object(self, 'method', method),
+        ):
+            started = self.start(prepared)
+
+        self.assertEqual(started['state'], 'pending')
+        self.assertEqual(tender.payment_status, 'waiting')
+        checkout = {
+            'uuid': self.order.uuid, 'session_id': self.session.id, 'state': 'paid',
+            'date_order': fields.Datetime.to_string(fields.Datetime.now()), 'sequence_number': 1,
+            'name': f'Order {self.order.uuid}', 'amount_total': 100, 'amount_paid': 100,
+            'amount_tax': 0, 'amount_return': 0, 'to_invoice': False,
+            'lines': [], 'payment_ids': [],
+        }
+        orders = self.env['pos.order']
+        with self.assertRaisesRegex(UserError, 'unresolved Revolut payment'), self.env.cr.savepoint():
+            orders.sync_from_ui([dict(checkout)])
+        self.assertEqual(self.order.state, 'draft')
+        self.assertEqual(tender.payment_status, 'waiting')
+
+        confirmed = self.poll(started)
+        self.assertEqual(confirmed['state'], 'verified')
+        self.assertEqual(tender.payment_status, 'done')
+        self.assertEqual(tender.transaction_id, self.provider_payment_id)
+
+        orders.sync_from_ui([checkout])
+        self.assertEqual(self.order.state, 'paid')
+        self.assertEqual(self.order.payment_ids, tender)
+        self.assert_no_financial_post(2)
+
     def test_ordinary_zero_tip_is_proven_and_gross_projection_is_idempotent(self):
         prepared = self.prepare()
         self.provider()
