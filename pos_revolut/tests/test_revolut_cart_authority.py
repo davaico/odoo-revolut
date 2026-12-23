@@ -226,7 +226,9 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
         self.assertEqual(prepared['status'], 'prepared')
         gift.invalidate_recordset()
         self.assertEqual(gift.price_subtotal_incl, -27.50)
-        self.assertEqual(set(gift.extra_tax_data['manual_tax_amounts']), {str(source.id)})
+        manual_taxes = gift.extra_tax_data['manual_tax_amounts']
+        self.assertEqual(set(manual_taxes), {str(source.id)})
+        self.assertEqual(manual_taxes[str(source.id)]['tax_amount_currency'], -5)
         self.provider(base=7250)
         self.assertEqual(self.start(prepared, amount=72.50)['state'], 'pending')
         posts = [call for call in self.request.call_args_list if call.args[0] == 'POST']

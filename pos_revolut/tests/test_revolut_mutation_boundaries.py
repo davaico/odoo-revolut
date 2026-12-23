@@ -455,6 +455,43 @@ class TestRevolutMutationBoundaries(CommonPosTest):
         self.assertFalse(other.payment_ids)
         self.assertEqual(operation.pos_order_id, order)
 
+    def _cash_order_payload(self):
+        payload = self._order_payload(
+            str(uuid4()), str(uuid4()), payment_method=self.cash_payment_method, payment_status=False,
+        )
+        payload.update(state="paid", user_id=self.cashier.id)
+        # The shared order fixture defaults to a terminal transaction reference.
+        payload["payment_ids"][0][2]["transaction_id"] = False
+        return payload
+
+    def test_cash_order_rejects_each_copied_revolut_identifier(self):
+        operation = self._operation(str(uuid4()), str(uuid4()))
+        for field, value in (("uuid", operation.payment_line_uuid),
+                             ("transaction_id", operation.revolut_payment_id)):
+            for method in ("create", "sync_from_ui"):
+                with self.subTest(field=field, method=method):
+                    payload = self._cash_order_payload()
+                    payload["payment_ids"][0][2][field] = value
+                    order_uuid = payload["uuid"]
+                    args = [payload] if method == "create" else [[payload]]
+                    with TestCase.assertRaisesRegex(self, UserError, "another POS order"):
+                        self._rpc("pos.order", method, args)
+                    self.assertFalse(self.env["pos.order"].search([("uuid", "=", order_uuid)]))
+                    self.assertFalse(operation.pos_order_id)
+                    self.assertFalse(operation.pos_payment_id)
+
+    def test_cash_order_without_revolut_identifiers_still_settles(self):
+        for method in ("create", "sync_from_ui"):
+            with self.subTest(method=method):
+                payload = self._cash_order_payload()
+                order_uuid = payload["uuid"]
+                self._rpc("pos.order", method, [payload] if method == "create" else [[payload]])
+                order = self.env["pos.order"].search([("uuid", "=", order_uuid)])
+                self.assertEqual(order.state, "paid")
+                self.assertEqual(order.payment_ids.payment_method_id, self.cash_payment_method)
+                self.assertEqual(order.payment_ids.amount, 12.34)
+                self.assertFalse(order.payment_ids.revolut_operation_id)
+
     def test_unauthorized_and_restricted_company_roles_cannot_mutate_orders(self):
         order, operation = self._draft_with_operation()
         for user, companies in ((self.unauthorized, [self.company.id]),

@@ -275,10 +275,13 @@ class TestRevolutNativePrinting(TestPointOfSaleHttpCommon):
                             # Check that specific failure instead of accepting any server error.
                             with self.assertLogs("odoo.http", level="ERROR") as logs:
                                 result = self.url_open(url, allow_redirects=False)
-                            self.assertEqual(len(logs.records), 1)
+                            self.assertEqual(len(logs.records), 1, logs.output)
+                            self.assertIsNotNone(logs.records[0].exc_info, logs.output)
                             error = logs.records[0].exc_info[1]
-                            self.assertIsInstance(error, ValueError)
-                            self.assertIn(report, str(error))
+                            self.assertIsInstance(error, ValueError, logs.output)
+                            self.assertEqual(
+                                str(error), f"External ID not found in the system: {report}", logs.output,
+                            )
                         else:
                             result = self.url_open(url, allow_redirects=False)
                         self.assertFalse(result.content.startswith(b"%PDF-"), (login, url))
