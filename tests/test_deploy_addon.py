@@ -161,8 +161,10 @@ class TestLocalDeploymentCli(unittest.TestCase):
                 "",
                 create_archive,
                 "#!/usr/bin/env python3\nprint('remote')\n",
+                "/var/tmp/pos-revolut-deploy.Abcdef1234\n",
                 "",
                 f"Deployed POS Revolut revision {revision}\n",
+                "",
             ]
         )
         stdout = io.StringIO()
@@ -209,11 +211,76 @@ class TestLocalDeploymentCli(unittest.TestCase):
             commands[4][-1:], ["pos_revolut"]
         )
         self.assertIn("--prefix=addons/", commands[4])
-        self.assertEqual(commands[6][0], "scp")
-        self.assertEqual(commands[7][0], "ssh")
-        self.assertIn("root@staging.example.test", commands[7])
-        self.assertIn("--expected-sha256", commands[7])
-        self.assertIn("#!/usr/bin/env python3", runner.calls[8][1]["input"])
+        allocate, upload, publish, cleanup = commands[6:]
+        stage = "/var/tmp/pos-revolut-deploy.Abcdef1234"
+        remote_archive = f"{stage}/pos-revolut-{revision}.tar.gz"
+        self.assertEqual(allocate[-4:], ["mktemp", "-d", "--", "/var/tmp/pos-revolut-deploy.XXXXXXXXXX"])
+        self.assertEqual(upload[0], "scp")
+        self.assertEqual(upload[-1], f"root@staging.example.test:{remote_archive}")
+        self.assertEqual(publish[0], "ssh")
+        self.assertEqual(publish[publish.index("--archive") + 1], remote_archive)
+        self.assertIn("--expected-sha256", publish)
+        self.assertEqual(cleanup[-4:], ["rm", "-rf", "--", stage])
+        for command in (allocate, upload, publish, cleanup):
+            self.assertIn("StrictHostKeyChecking=yes", command)
+        self.assertIn("#!/usr/bin/env python3", runner.calls[9][1]["input"])
+
+    def _deploy_with_staging_responses(self, responses):
+        deploy_addon = load_script("deploy-addon")
+        revision = "1" * 40
+
+        def create_archive(command, _kwargs):
+            Path(command[command.index("--output") + 1]).write_bytes(b"reviewed archive")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        runner = FakeRunner(["", revision + "\n", revision + "\n", "", create_archive,
+                             "#!/usr/bin/env python3\n", *responses])
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as repository:
+            exit_code = deploy_addon.main(
+                ["deploy", "--repository", repository, "--revision", revision,
+                 "--ssh-target", "root@staging.example.test", "--database", "revolut_staging",
+                 "--customer", "revolut", "--environment", "staging", "--mode", "upgrade"],
+                runner=runner, stdout=io.StringIO(), stderr=stderr,
+            )
+        commands = [command for command, _kwargs in runner.calls if command[0] in {"ssh", "scp"}]
+        return exit_code, stderr.getvalue(), commands
+
+    def test_ssh_host_check_failure_prevents_upload(self):
+        failure = subprocess.CalledProcessError(255, ["ssh"], stderr="Host key verification failed.")
+        exit_code, error, commands = self._deploy_with_staging_responses([failure])
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn("requires a preverified SSH host key", error)
+        self.assertEqual(len(commands), 1)
+        self.assertIn("StrictHostKeyChecking=yes", commands[0])
+
+    def test_upload_and_remote_refusal_clean_only_their_own_staging_directory(self):
+        upload_stage = "/var/tmp/pos-revolut-deploy.Abcdef1234"
+        refused_stage = "/var/tmp/pos-revolut-deploy.Zyxwvu6789"
+        upload_failure = subprocess.CalledProcessError(1, ["scp"], stderr="Upload interrupted.")
+        lock_refusal = subprocess.CalledProcessError(1, ["ssh"], stderr="A deployment is already running.")
+
+        exit_code, error, commands = self._deploy_with_staging_responses([upload_stage, upload_failure, ""])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Artifact upload failed", error)
+        self.assertEqual([command[0] for command in commands], ["ssh", "scp", "ssh"])
+        self.assertEqual(commands[-1][-4:], ["rm", "-rf", "--", upload_stage])
+
+        exit_code, error, commands = self._deploy_with_staging_responses([refused_stage, "", lock_refusal, ""])
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Remote deployment failed", error)
+        self.assertEqual(commands[-1][-4:], ["rm", "-rf", "--", refused_stage])
+
+    def test_uncertain_remote_deployment_keeps_its_staged_archive(self):
+        stage = "/var/tmp/pos-revolut-deploy.Abcdef1234"
+        failure = subprocess.CalledProcessError(255, ["ssh"], stderr="Connection lost.")
+        exit_code, error, commands = self._deploy_with_staging_responses([stage, "", failure])
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn(f"Remote deployment status is uncertain. Check staging directory {stage}", error)
+        self.assertEqual(len(commands), 3)
+        self.assertIn("python3", commands[-1])
 
     def test_revision_outside_reviewed_ref_is_rejected_before_upload(self):
         deploy_addon = load_script("deploy-addon")
@@ -1359,6 +1426,27 @@ class TestRemoteDeploymentWorkflow(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual(stderr.getvalue(), "")
         self.assertIn(f"Deployed POS Revolut revision {revision}", stdout.getvalue())
+
+    def test_remote_cli_refusing_lock_leaves_archive_for_its_owner(self):
+        remote = load_script("deploy-addon-remote")
+        stderr = io.StringIO()
+        runner = FakeRunner([])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = self._artifact(root)
+            with mock.patch.object(remote.fcntl, "flock", side_effect=BlockingIOError):
+                exit_code = remote.main(
+                    ["--archive", str(archive), "--expected-sha256", remote.sha256(archive),
+                     "--revision", "8" * 40, "--database", "revolut_staging",
+                     "--customer", "revolut", "--environment", "staging", "--mode", "install"],
+                    runner=runner, stdout=io.StringIO(), stderr=stderr, root=root, effective_uid=0,
+                )
+
+            self.assertTrue(archive.is_file())
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Another POS Revolut deployment is running", stderr.getvalue())
+        self.assertEqual(runner.calls, [])
 
 
 if __name__ == "__main__":
