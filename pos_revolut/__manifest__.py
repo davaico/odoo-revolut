@@ -18,8 +18,9 @@ Database credentials are included in backups. Live Revolut access is blocked in
 Odoo.sh test builds and neutralized databases.
 Retail requires point_of_sale. Restaurant registers also require pos_restaurant
 and the matching pos_revolut_restaurant_integration addon. Verified runtime:
-Odoo Community 19.0.20260908 and PostgreSQL 16.14. Other builds and Enterprise
-have not been verified.
+Odoo Community 19.0.20260908 and PostgreSQL 16.14. Fresh installation and
+credential checks also passed on an Odoo.sh 19 Enterprise Development build
+with mocked Merchant API requests.
 
 External service and data: the server contacts the Revolut Merchant API for
 terminal discovery, payments, refunds, status checks and payment reports. It

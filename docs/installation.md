@@ -1,8 +1,9 @@
 # Install POS Revolut
 
-For an existing database, use [Upgrading](upgrading.md). The verified runtime
-is Odoo Community `19.0.20260908` with PostgreSQL `16.14`. Odoo.sh Enterprise
-deployment validation is pending.
+For an existing database, use [Upgrading](upgrading.md). The Community test
+runtime is Odoo `19.0.20260908` with PostgreSQL `16.14`. Fresh installation
+and credential checks also passed on an Odoo.sh 19 Enterprise Development
+build with mocked Merchant API requests.
 
 ## Choose the addons
 
