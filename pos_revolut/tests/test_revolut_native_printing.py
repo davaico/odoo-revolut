@@ -264,12 +264,26 @@ class TestRevolutNativePrinting(TestPointOfSaleHttpCommon):
             for login in (None, non_pos.login, cross_company.login, "pos_user", "pos_admin"):
                 self.authenticate(login, login)
                 for kind in ("payment", "refund"):
+                    report = f"pos_revolut.report_revolut_{kind}_receipt"
                     for url in (
                         f"/pos_revolut/receipt/{kind}/{operation.id}",
-                        f"/report/pdf/pos_revolut.report_revolut_{kind}_receipt/{operation.id}"
+                        f"/report/pdf/{report}/{operation.id}"
                         '?context={"force_report_rendering":true}',
                     ):
-                        result = self.url_open(url, allow_redirects=False)
+                        if login and url.startswith("/report/pdf/"):
+                            # Odoo logs the missing XML ID for authenticated report requests.
+                            # Check that specific failure instead of accepting any server error.
+                            with self.assertLogs("odoo.http", level="ERROR") as logs:
+                                result = self.url_open(url, allow_redirects=False)
+                            self.assertEqual(len(logs.records), 1, logs.output)
+                            self.assertIsNotNone(logs.records[0].exc_info, logs.output)
+                            error = logs.records[0].exc_info[1]
+                            self.assertIsInstance(error, ValueError, logs.output)
+                            self.assertEqual(
+                                str(error), f"External ID not found in the system: {report}", logs.output,
+                            )
+                        else:
+                            result = self.url_open(url, allow_redirects=False)
                         self.assertFalse(result.content.startswith(b"%PDF-"), (login, url))
                         self.assertNotEqual(result.headers.get("Content-Type"), "application/pdf")
         self.env.invalidate_all()

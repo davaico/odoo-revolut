@@ -178,9 +178,13 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
         gift_line = self._reward_line('gift_card', -25, -20, -25, tax, 25)
         self.order.amount_total = 75
         self.env.flush_all()
+        # Exercise a draft whose empty tax data was already read by the caller.
+        self.assertFalse(gift_line.extra_tax_data)
         prepared = self.prepare(amount=75)
         self.assertEqual(prepared['status'], 'prepared')
         self.assertEqual(prepared['canonical']['total_minor'], 7500)
+        # Preparation writes through a separate cursor. Read the persisted line.
+        gift_line.invalidate_recordset()
         self.assertEqual(gift_line.extra_tax_data['manual_tax_amounts'][str(tax.id)]['tax_amount_currency'], -5)
         self.assertEqual(gift_line.price_subtotal, -20)
         self.assertEqual(gift_line.price_subtotal_incl, -25)
@@ -220,8 +224,11 @@ class TestRevolutCartAuthority(TerminalTipFixtures, CommonPosTest):
         prepared = self.prepare(amount=72.50)
         self.assertEqual(prepared['canonical']['total_minor'], 7250)
         self.assertEqual(prepared['status'], 'prepared')
+        gift.invalidate_recordset()
         self.assertEqual(gift.price_subtotal_incl, -27.50)
-        self.assertEqual(set(gift.extra_tax_data['manual_tax_amounts']), {str(source.id)})
+        manual_taxes = gift.extra_tax_data['manual_tax_amounts']
+        self.assertEqual(set(manual_taxes), {str(source.id)})
+        self.assertEqual(manual_taxes[str(source.id)]['tax_amount_currency'], -5)
         self.provider(base=7250)
         self.assertEqual(self.start(prepared, amount=72.50)['state'], 'pending')
         posts = [call for call in self.request.call_args_list if call.args[0] == 'POST']
