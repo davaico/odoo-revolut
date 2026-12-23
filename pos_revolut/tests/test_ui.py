@@ -110,6 +110,7 @@ class TestRevolutManagerUi(TestPointOfSaleHttpCommon):
         self.assertEqual(provider.call_args.kwargs["headers"]["Authorization"],
                          "Bearer synthetic-browser-rotated-key")
 
+    @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_TEST_TERMINAL": "test-only-not-a-credential"})
     def test_manager_configures_and_checks_terminal_in_browser(self):
         # Only the ordinary company/user/register/method fixture exists before
         # the tours. The administrator creates the authority and grant through
