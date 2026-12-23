@@ -1,5 +1,6 @@
 """Native manager worklists retain register boundaries and audit actions."""
 
+import os
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -22,6 +23,7 @@ class TestRevolutRegisterManagerUi(TestPointOfSaleHttpCommon):
     LOCATION_ID = "123e4567-e89b-12d3-a456-426614174000"
     TERMINAL_ID = "0e53f673-7705-473a-a263-89a3e7647c3d"
 
+    @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_TEST_TERMINAL": "test-only-not-a-credential"})
     def test_manager_reconciles_permitted_work_then_revocation_hides_it(self):
         method = self.env["pos.payment.method"].create({
             "name": "Revolut manager worklist", "journal_id": self.bank_journal.id,
