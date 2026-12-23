@@ -8,6 +8,7 @@ from psycopg2.errors import DeadlockDetected, SerializationFailure
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError, ValidationError
+from odoo.tools import clean_context
 
 from .financial_snapshot import FinancialSnapshotError
 
@@ -369,9 +370,11 @@ class PosPaymentMethod(models.Model):
         ]
         # Fresh owned transactions observe the winner after uniqueness or
         # repeatable-read serialization conflicts. Nothing is dispatched here.
+        # ORM defaults from the POS request must not initialize financial evidence.
+        context = clean_context(self.env.context)
         for _attempt in range(3):
             with self.env.registry.cursor() as cursor:
-                owned_env = api.Environment(cursor, self.env.uid, dict(self.env.context))
+                owned_env = api.Environment(cursor, self.env.uid, context)
                 operations = owned_env["pos.revolut.payment.operation"].sudo()
                 try:
                     session = owned_env["pos.session"].browse(values["pos_session_id"])
@@ -550,7 +553,7 @@ class PosPaymentMethod(models.Model):
 
     def _claim_revolut_dispatch_owned(self, operation_id, action):
         registry = self.env.registry
-        context = dict(self.env.context)
+        context = clean_context(self.env.context)
         user_id = self.env.uid
         for attempt in range(3):
             with registry.cursor() as cursor:

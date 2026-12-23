@@ -186,6 +186,14 @@ class FinancialCorrectionMove(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        guarded_fields = ("revolut_external_refund_id", "reversed_entry_id")
+        missing_fields = [
+            name for name in guarded_fields if any(name not in values for values in vals_list)
+        ]
+        if missing_fields:
+            # Check the effective links before the ORM inserts the moves.
+            defaults = self.default_get(missing_fields)
+            vals_list = [{**defaults, **values} for values in vals_list]
         if any(values.get("revolut_external_refund_id") for values in vals_list) and _correction_cursor.get() is not self.env.cr:
             raise ValidationError(_("Prepare the native correction from its external refund."))
         self.browse([
