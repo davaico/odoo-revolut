@@ -46,6 +46,24 @@ retires it, then remove the old source.
 
 ## Version-specific steps
 
+### Database credentials on Odoo.sh — 19.0.1.18.29
+
+Update the addon to load **Credential Source** in **Revolut Merchant
+Authorities**. Existing authorities keep reading their environment variables
+and retain their links to payment and refund history. A working
+environment-variable setup requires no credential changes.
+
+On Odoo.sh, create a **Database** authority for the same company, Revolut
+environment and Merchant account. Use a new reference and enter the key in
+the **Merchant API Key** field. Update the payment method to use the new
+reference and use **Check Connection** before reopening POS. Preserve
+original authorities and keys for any payments or refunds linked to them.
+See [Authorize credentials](installation.md#authorize-credentials).
+
+Use Sandbox credentials on staging, development and neutralized copies.
+The addon blocks Production Revolut access there. Database backups contain
+stored Merchant keys and require restricted access.
+
 ### Repository layout
 
 The addon now lives at `pos_revolut/` instead of `addons/pos_revolut/`. If deploying a full Git clone, change its `addons_path` entry from the repository's `addons` directory to the repository root, preserving other entries. Deployments that copy only the module directory can keep their existing parent path. Remove any obsolete deployed copy from the active addon paths so Odoo loads the reviewed version.
