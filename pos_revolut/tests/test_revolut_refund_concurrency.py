@@ -26,7 +26,19 @@ class TestRevolutRefundConcurrency(TransactionCase):
         self.secret_reference = "ODOO_REVOLUT_SECRET_REFUND_RACE_" + uuid4().hex.upper()
         with self.registry.cursor() as cursor:
             env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            # A journal-free terminal posts to customer accounts, which Enterprise
+            # can try to reconcile again when the sale and full return net to zero.
+            bank = env["account.journal"].search([
+                ("company_id", "=", env.company.id),
+                ("type", "=", "bank"),
+                ("currency_id", "in", [False, env.company.currency_id.id]),
+            ], limit=1)
+            if not bank:
+                bank = env["account.journal"].create({
+                    "name": "Refund concurrency bank", "type": "bank",
+                })
             method = env["pos.payment.method"].create({
+                "journal_id": bank.id,
                 "name": "Revolut refund concurrency test",
                 "payment_method_type": "terminal",
                 "use_payment_terminal": "revolut",
@@ -36,6 +48,7 @@ class TestRevolutRefundConcurrency(TransactionCase):
                 "revolut_fulfilment_type": "eat_in",
                 "revolut_secret_reference": self.secret_reference,
             })
+            self.assertEqual(method.type, "bank", "Revolut must use bank accounting in this test")
             config = env["pos.config"].create({
                 "name": "Revolut refund concurrency test",
                 "auto_validate_terminal_payment": True,
