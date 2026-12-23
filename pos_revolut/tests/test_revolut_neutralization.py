@@ -79,6 +79,8 @@ class TestRevolutNeutralization(TransactionCase):
         history = operation.read(history_fields, load=None)
         method_fields = ["use_payment_terminal", "revolut_terminal_id", "revolut_secret_reference"]
         method_bindings = methods.read(method_fields, load=None)
+        self.assertTrue(all((authority | other_authority).sudo().mapped("secret_key")))
+        self.assertTrue(all(methods.mapped("active")))
 
         for _ in range(2):
             self._neutralize()
@@ -98,7 +100,9 @@ class TestRevolutNeutralization(TransactionCase):
         self.env.flush_all()
         # Shadow only the authority table so the framework runs the candidate
         # SQL against the previous authority schema.
-        self.cr.execute("CREATE TEMP TABLE pos_revolut_merchant_credential (environment varchar) ON COMMIT DROP")
+        self.cr.execute("""
+            CREATE TEMP TABLE pos_revolut_merchant_credential (environment varchar) ON COMMIT DROP
+        """)
         self._neutralize()
         self.cr.execute("DROP TABLE pg_temp.pos_revolut_merchant_credential")
         self.assertFalse(method.active)
