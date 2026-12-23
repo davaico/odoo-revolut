@@ -1,6 +1,9 @@
 # Install POS Revolut
 
-For an existing database, use [Upgrading](upgrading.md). Tested runtime: Odoo Community `19.0.20260908` and PostgreSQL `16.14`.
+For an existing database, use [Upgrading](upgrading.md). The Community test
+runtime is Odoo `19.0.20260908` with PostgreSQL `16.14`. Fresh installation
+and credential checks also passed on an Odoo.sh 19 Enterprise Development
+build with mocked Merchant API requests.
 
 ## Choose the addons
 
@@ -20,7 +23,21 @@ For an existing database, use [Upgrading](upgrading.md). Tested runtime: Odoo Co
 
 The addon uses fixed Sandbox/Production Merchant hosts and API version `2026-08-17`. Their credentials and devices are separate; sandbox simulation does not prove production readiness.
 
-## Install
+## Install on Odoo.sh
+
+1. Add the addon directories for your setup to the root of your Odoo.sh
+   project repository and deploy to a test branch first.
+2. Open **Apps** in the test database, update the Apps list if needed, and
+   install **POS Revolut**. Confirm the installed version is at least
+   `19.0.1.18.29`.
+3. Configure a **Database** authority and a Sandbox payment method using
+   the steps below. Use Sandbox for development, staging and neutralized
+   copies. The addon blocks Production Revolut access in those environments.
+4. Configure the operational database separately after promoting the addon
+   code. Create its Merchant authority, payment method and register access
+   there.
+
+## Install on a self-hosted server
 
 1. Place the reviewed `pos_revolut` directory on the server. Add its parent to `addons_path`, preserving existing entries. The module lives directly at the repository root; when using a full clone, add the repository directory to `addons_path`.
 2. Back up the database and filestore, stop Odoo, then install using the service's configuration and environment. Replace the placeholders:
@@ -58,16 +75,30 @@ Invoice PDFs require a working Odoo-compatible server PDF renderer, installed se
 
 ## Authorize credentials
 
-Inject the Merchant secret into every Odoo worker using the deployment secret store. Name its variable with prefix `ODOO_REVOLUT_SECRET_` and uppercase letters, digits and underscores, for example `ODOO_REVOLUT_SECRET_REGISTER_1`.
+As system administrator, go to **Point of Sale → Revolut Merchant
+Authorities**, create an authority, and select the company that owns the
+Merchant account and its **Revolut Environment**. Choose a **Credential
+Source** and a unique **Secret Reference** beginning with
+`ODOO_REVOLUT_SECRET_`, followed by uppercase letters, digits or underscores.
+For example, use `ODOO_REVOLUT_SECRET_REGISTER_1`.
 
-Keep the value out of Git, Odoo fields, `odoo.conf`, command arguments, browser code and logs. Any environment file must be outside the repository with restricted ownership and mode `0600`.
+- **Database** is the setup for Odoo.sh. Enter the key in the **Merchant API
+  Key** field. The reference links the payment method to the stored key
+  without a server environment variable. The saved form hides the key.
+  Protect the database and its backups, which contain the key in plaintext.
+- **Environment variable** is for deployments that can supply a persistent
+  secret to every Odoo worker. Use the exact variable name as the reference
+  and set its value using the deployment's secret store. Keep the value out
+  of Git, `odoo.conf`, command arguments and logs. Store any environment file
+  outside the repository with restricted ownership and mode `0600`.
 
-As system administrator, verify the owning Merchant account/company. Under **Point of Sale → Revolut Merchant Authorities**, authorize the company, environment and variable name. POS managers select an authorized reference, never the secret value. Creating a new Revolut method as administrator can also provision authority; editing an existing method cannot.
+Give POS managers the reference so they can link the payment method.
+Odoo.sh shell exports only affect that shell and processes it starts.
 
 ## Configure a register
 
 1. Under **Point of Sale → Configuration → Payment Methods**, create a bank method for the company. Set **Integration → Terminal** and **Integrate with → Revolut**.
-2. Set **Revolut Environment**, **Location ID**, **Terminal ID** and **Secret Reference** (the variable name). Use one terminal per method.
+2. Set **Revolut Environment**, **Location ID**, **Terminal ID** and **Revolut Secret Reference**. Copy the reference from the authority for the same company and Revolut environment. Use one terminal per method.
 3. Set **Revolut Fulfilment**. Retail currently uses **Eat In**. Restaurant derives **Eat In/Take Away** from its table and Dine In/Takeout preset; delivery and unknown no-table presets are guarded.
 4. Save and select **Check Connection** to discover the terminal and verify it is online. This sends no payment.
 5. Add the method to the register; enable **Automatically validate terminal payments**.
@@ -86,4 +117,10 @@ Check ordinary POS operation, terminal discovery, account/location/currency agre
 
 Verify the native sale, provider payment, tip, receipt and refund as applicable; retain evidence privately. Follow the [user guide](user-guide.md) if results are uncertain.
 
-For key rotation within the same Merchant account, replace the existing variable's value, restart every worker, check connectivity, then revoke the old key. For a new account or variable name, authorize a new reference first. Keep historical references available for reconciliation/refunds; authorities cannot move across companies or environments.
+To rotate an **Environment variable** key for the same Merchant account,
+replace its value, restart every worker, check connectivity, then revoke the
+old key with Revolut. To rotate a **Database** key or change credential
+sources, create an authority with a new reference, update the payment method
+and check connectivity. Keep historical authorities and their keys available
+for pending payments and refunds. Reconcile Production operations in the
+operational database.

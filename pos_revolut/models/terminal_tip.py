@@ -14,8 +14,7 @@ from uuid import UUID
 
 import requests
 
-from odoo import _, api, fields, models
-from odoo.exceptions import UserError
+from odoo import api, fields, models
 
 from .pos_payment_method import (
     REVOLUT_API_HOSTS, REVOLUT_API_VERSION, REVOLUT_REQUEST_TIMEOUT_SECONDS,
@@ -139,8 +138,6 @@ class PosPaymentMethod(models.Model):
 
     def _revolut_report_request(self, operation, method, path, *, body=None, csv_file=False):
         secret = self._revolut_authorized_operation_secret(operation)
-        if not secret:
-            raise UserError(_("The Revolut credential is not available on the Odoo server."))
         response = requests.request(
             method, f"{REVOLUT_API_HOSTS[operation['environment']]}{path}",
             headers={"Authorization": f"Bearer {secret}", "Revolut-Api-Version": REVOLUT_API_VERSION,
