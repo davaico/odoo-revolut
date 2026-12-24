@@ -25,14 +25,20 @@ The addon uses fixed Sandbox/Production Merchant hosts and API version `2026-08-
 
 ## Install on Odoo.sh
 
+Odoo 19 Enterprise on Odoo.sh uses the **Database** credential source,
+available in POS Revolut `19.0.1.18.29` and later. This setup requires no
+custom environment variable. If POS Revolut is already installed, follow
+the [Odoo.sh upgrade steps](upgrading.md#database-credentials-on-odoosh--19011829).
+
 1. Add the addon directories for your setup to the root of your Odoo.sh
    project repository and deploy to a test branch first.
 2. Open **Apps** in the test database, update the Apps list if needed, and
    install **POS Revolut**. Confirm the installed version is at least
    `19.0.1.18.29`.
-3. Configure a **Database** authority and a Sandbox payment method using
-   the steps below. Use Sandbox for development, staging and neutralized
-   copies. The addon blocks Production Revolut access in those environments.
+3. [Create a Database authority](#authorize-credentials) and
+   [configure a Sandbox payment method](#configure-a-register). Use Sandbox
+   for development, staging and neutralized copies. The addon blocks
+   Production Revolut access in those environments.
 4. Configure the operational database separately after promoting the addon
    code. Create its Merchant authority, payment method and register access
    there.
@@ -75,7 +81,7 @@ Invoice PDFs require a working Odoo-compatible server PDF renderer, installed se
 
 ## Authorize credentials
 
-As system administrator, go to **Point of Sale → Revolut Merchant
+As system administrator, go to **Point of Sale → Orders → Revolut Merchant
 Authorities**, create an authority, and select the company that owns the
 Merchant account and its **Revolut Environment**. Choose a **Credential
 Source** and a unique **Secret Reference** beginning with

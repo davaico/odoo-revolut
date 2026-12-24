@@ -1,12 +1,17 @@
 # POS Revolut for Odoo 19
 
-> Release candidate. Publication checks are pending.
+POS Revolut supports **Odoo 19 Community** and **Odoo 19 Enterprise on Odoo.sh**.
+For Odoo.sh, use POS Revolut `19.0.1.18.29` or later with a **Database**
+credential. [Odoo.sh setup](docs/installation.md#install-on-odoosh)
 
 Connect Odoo Point of Sale to a Revolut terminal: send the amount, let the customer pay, and complete the sale after Odoo verifies payment. Credentials and authenticated Revolut calls stay on the server.
 
 Supports retail and Restaurant registers, split payments, terminal-selected tips, full and partial refunds, interrupted-payment recovery, and refunds issued outside Odoo.
 
-Tested runtime: **Odoo Community 19.0.20260908** and **PostgreSQL 16.14**. Other builds are not yet verified. Retail needs only standard `point_of_sale`. Use the matching `pos_revolut_restaurant_integration` addon for Restaurant registers.
+The Community test runtime uses **Odoo 19.0.20260908** and **PostgreSQL 16.14**.
+See [Release validation](docs/validation.md) for Community and hosted test coverage.
+Retail needs only standard `point_of_sale`. Use the matching
+`pos_revolut_restaurant_integration` addon for Restaurant registers.
 
 ## Repository structure
 

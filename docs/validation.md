@@ -1,5 +1,17 @@
 # Release validation
 
+## Odoo 19 Enterprise on Odoo.sh — 19.0.1.18.29
+
+A fresh install and an upgrade from `19.0.1.18.28` each passed all 14
+credential and neutralization tests on Odoo.sh Enterprise Development builds
+with mocked Merchant API requests. The tests covered Database credentials
+without a custom worker environment variable, blocked Production access in
+test builds, and removal of Production keys from neutralized copies. The
+upgrade preserved an existing environment-backed authority, payment method and
+linked Revolut operation.
+
+See [Odoo.sh setup](installation.md#install-on-odoosh).
+
 ## Odoo 19 — 19.0.1.18.16
 
 The release was tested on **Odoo Community 19.0.20260908** and
