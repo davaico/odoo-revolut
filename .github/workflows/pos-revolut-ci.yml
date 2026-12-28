@@ -32,7 +32,7 @@ jobs:
           pos_revolut/static/tests/refund_allowances.test.mjs
           pos_revolut/static/tests/refund_checkout_refresh.test.mjs
 
-      - name: Install the addon and check mocked Revolut flows
+      - name: Check mocked Revolut flows on a neutralized Odoo.sh staging fixture
         shell: bash
         run: |
           version=$(python3 -c 'import ast; print(ast.literal_eval(open("pos_revolut/__manifest__.py").read())["version"].split(".")[0])')
@@ -43,6 +43,9 @@ jobs:
           esac
 
           tests=(
+            /pos_revolut:TestRevolutPaymentMethod.test_production_check_uses_the_fixed_production_host
+            /pos_revolut:TestRevolutCredentialAuthority.test_nonproduction_stages_and_neutralized_databases_block_live_requests
+            /pos_revolut:TestRevolutCartPricing.test_native_odoo_tip_explains_removal_before_product_eligibility
             /pos_revolut:TestRevolutCartPricing.test_unselected_no_variant_attributes_do_not_require_values_or_add_price
             /pos_revolut:TestRevolutCartAuthority.test_loyalty_discount_and_gift_card_reduce_revolut_dispatch
             /pos_revolut:TestRevolutCartAuthority.test_loyalty_reward_must_be_reapplied_after_merchandise_reprices
@@ -89,7 +92,7 @@ jobs:
             /pos_revolut:TestRevolutRefund.test_repeated_partial_refunds_can_use_full_remaining_balance
             /pos_revolut:TestRevolutPaymentMethod.test_pos_data_exports_no_revolut_credentials
           )
-          modules=pos_revolut,pos_loyalty
+          modules=pos_loyalty
           if [[ "$version" == 19 ]]; then
             modules+=,pos_sale
             tests+=(
@@ -107,8 +110,16 @@ jobs:
           "${compose[@]}" up --detach --wait db
           "${compose[@]}" run --rm --no-deps -T --entrypoint python3 odoo \
             /opt/odoo-test-guard/verify_merchant_http_guard.py
+          # Install native dependencies once, then simulate a copied database before addon tests.
           "${compose[@]}" run --rm --no-deps -T odoo \
             --database odoo_revolut_smoke --init "$modules" --stop-after-init \
+            --workers 0 --max-cron-threads 0 --log-level warn
+          "${compose[@]}" exec -T db psql -U odoo -d odoo_revolut_smoke -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO ir_config_parameter (key, value) VALUES ('database.is_neutralized', 'True')
+          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+          SQL
+          "${compose[@]}" run --rm --no-deps -T odoo \
+            --database odoo_revolut_smoke --init pos_revolut --stop-after-init \
             --workers 0 --max-cron-threads 0 --test-tags "$test_tags" \
             --log-level warn --log-handler odoo.tests.result:INFO \
             --log-handler odoo.addons.pos_revolut.tests:INFO 2>&1 | tee "$log"

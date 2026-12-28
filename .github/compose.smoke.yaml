@@ -3,6 +3,8 @@ services:
     build: !reset null
     image: ${ODOO_SMOKE_IMAGE}
     environment:
+      ODOO_STAGE: staging
+      ODOO_REVOLUT_SECRET_TEST_TERMINAL: !reset null
       PYTHONPATH: /opt/odoo-test-guard
     volumes:
       - ./docker:/opt/odoo-test-guard:ro
