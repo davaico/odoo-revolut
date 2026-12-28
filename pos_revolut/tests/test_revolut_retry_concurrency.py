@@ -15,7 +15,9 @@ from odoo.modules.registry import Registry
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 from odoo.tools import mute_logger
 
-from .authorization_fixtures import financial_posts, install_zero_reports, native_products, prepare_fixture
+from .authorization_fixtures import (
+    financial_posts, install_zero_reports, native_products, payment_fixture_env, prepare_fixture,
+)
 
 
 @tagged("post_install", "-at_install")
@@ -37,7 +39,9 @@ class TestRevolutRetryConcurrency(TransactionCase):
         self.provider_order, self.provider_intent = str(uuid4()), str(uuid4())
         self.provider_payment = str(uuid4())
         with self.registry.cursor() as cursor:
-            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env = payment_fixture_env(api.Environment(cursor, SUPERUSER_ID, self.context))
+            self.context["allowed_company_ids"] = [env.company.id]
+            self.secret_reference = f"ODOO_REVOLUT_SECRET_RETRY_RACE_TEST_{env.company.id}"
             method = env["pos.payment.method"].create({
                 "name": "Revolut retry concurrency test",
                 "payment_method_type": "terminal",
@@ -46,7 +50,7 @@ class TestRevolutRetryConcurrency(TransactionCase):
                 "revolut_location_id": self.location_id,
                 "revolut_terminal_id": self.terminal_id,
                 "revolut_fulfilment_type": "eat_in",
-                "revolut_secret_reference": "ODOO_REVOLUT_SECRET_RETRY_RACE_TEST",
+                "revolut_secret_reference": self.secret_reference,
             })
             config = env["pos.config"].create({
                 "name": "Revolut retry concurrency test",
@@ -61,7 +65,7 @@ class TestRevolutRetryConcurrency(TransactionCase):
             self.currency_id, self.currency_code = config.currency_id.id, config.currency_id.name
             cursor.commit()
         self.enterContext(patch.dict(os.environ, {
-            "ODOO_REVOLUT_SECRET_RETRY_RACE_TEST": "test-only",
+            self.secret_reference: "test-only",
         }))
         self.authorities = {}
         self._prepare(self.order_uuid, self.line_uuid)

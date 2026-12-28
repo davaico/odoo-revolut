@@ -22,6 +22,7 @@ from .test_revolut_payment import TestRevolutOrderSettlement as _SettlementFixtu
 from .test_revolut_refund import TestRevolutRefund as _RefundFixtures
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutDatabaseCredentials(TransactionCase):
     @contextmanager
     def _capture_sql_logs(self):

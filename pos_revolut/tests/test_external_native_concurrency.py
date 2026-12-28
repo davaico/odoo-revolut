@@ -12,6 +12,7 @@ from odoo.exceptions import UserError
 from odoo.api import call_kw
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 
+from .authorization_fixtures import payment_fixture_env
 from .test_revolut_refund_concurrency import TestRevolutRefundConcurrency
 
 
@@ -24,7 +25,8 @@ class TestExternalNativeConcurrency(TransactionCase):
         self.registry = self.env.registry
         self.context = {"allowed_company_ids": [self.env.company.id], "generate_pdf": False}
         with self.registry.cursor() as cursor:
-            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env = payment_fixture_env(api.Environment(cursor, SUPERUSER_ID, self.context))
+            self.context["allowed_company_ids"] = [env.company.id]
             managers = [new_test_user(
                 env, login=f"external_native_race_{uuid4()}",
                 groups="base.group_user,point_of_sale.group_pos_manager",
