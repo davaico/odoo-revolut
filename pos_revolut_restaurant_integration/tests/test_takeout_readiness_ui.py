@@ -1,4 +1,5 @@
 """Timed Takeout uses native slots and checkout with mocked provider traffic."""
+import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from unittest.mock import Mock, patch
@@ -20,6 +21,7 @@ class TestRevolutTakeoutReadinessUi(TestPointOfSaleHttpCommon):
 
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_TEST_TERMINAL": "test-only"}))
         self.method = self.env["pos.payment.method"].create({
             "name": "Revolut", "journal_id": self.bank_journal.id,
             "payment_method_type": "terminal", "use_payment_terminal": "revolut",

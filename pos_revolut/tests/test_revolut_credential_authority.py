@@ -10,10 +10,11 @@ from psycopg2 import IntegrityError
 from odoo import Command
 from odoo.api import call_kw
 from odoo.exceptions import AccessError, UserError, ValidationError
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
 from odoo.tools import mute_logger
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutCredentialAuthority(TransactionCase):
     @classmethod
     def setUpClass(cls):
@@ -71,7 +72,7 @@ class TestRevolutCredentialAuthority(TransactionCase):
             "pos_session_id": self.session.id,
             "order_uuid": str(uuid4()),
             "payment_line_uuid": str(uuid4()),
-            "amount": 0.01,
+            "amount": 10 ** -self.session.currency_id.decimal_places,
             "amount_minor": 1,
             "currency_id": self.session.currency_id.id,
             "currency_code": self.session.currency_id.name,
@@ -249,7 +250,7 @@ class TestRevolutCredentialAuthority(TransactionCase):
         self.own_method.invalidate_recordset()
         with self.assertRaises(UserError):
             self.own_method.with_user(self.cashier).revolut_start_payment(
-                self.session.id, str(uuid4()), str(uuid4()), 0.01,
+                self.session.id, str(uuid4()), str(uuid4()), 10 ** -self.session.currency_id.decimal_places,
                 self.session.currency_id.id,
             )
         with self.assertRaises(UserError):

@@ -6,15 +6,17 @@ from uuid import uuid4
 from odoo import Command
 from odoo.exceptions import AccessError
 from odoo.api import call_kw
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
 
-from .authorization_fixtures import native_products, prepare_fixture
+from .authorization_fixtures import native_products, payment_fixture_env, prepare_fixture
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutRegisterWorklists(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
         cls.manager = new_test_user(
             cls.env, login="revolut_worklist_manager", groups="point_of_sale.group_pos_manager",
             company_id=cls.env.company.id, company_ids=[Command.set(cls.env.company.ids)],

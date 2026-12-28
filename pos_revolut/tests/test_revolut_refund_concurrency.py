@@ -14,6 +14,8 @@ from odoo.service.model import retrying
 from odoo.tests.common import TransactionCase, tagged
 from odoo.tools import mute_logger
 
+from .authorization_fixtures import payment_fixture_env
+
 
 @tagged("post_install", "-at_install")
 class TestRevolutRefundConcurrency(TransactionCase):
@@ -25,7 +27,8 @@ class TestRevolutRefundConcurrency(TransactionCase):
         self.provider_order, self.provider_refund = str(uuid4()), str(uuid4())
         self.secret_reference = "ODOO_REVOLUT_SECRET_REFUND_RACE_" + uuid4().hex.upper()
         with self.registry.cursor() as cursor:
-            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env = payment_fixture_env(api.Environment(cursor, SUPERUSER_ID, self.context))
+            self.context["allowed_company_ids"] = [env.company.id]
             # A journal-free terminal posts to customer accounts, which Enterprise
             # can try to reconcile again when the sale and full return net to zero.
             bank = env["account.journal"].search([

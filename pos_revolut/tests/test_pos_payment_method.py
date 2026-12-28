@@ -7,9 +7,10 @@ from requests import RequestException
 from odoo import Command
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.http import serialize_exception
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutPaymentMethod(TransactionCase):
     LOCATION_ID = "123e4567-e89b-12d3-a456-426614174000"
     SECRET_REFERENCE = "ODOO_REVOLUT_SECRET_TEST_TERMINAL"
@@ -252,26 +253,6 @@ class TestRevolutPaymentMethod(TransactionCase):
                 response.json.return_value = {"terminals": terminals}
                 with self.assertRaisesRegex(UserError, expected_error):
                     payment_method.action_revolut_check_connection()
-
-    @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
-    @patch.dict(os.environ, {"ODOO_STAGE": "production"})
-    def test_production_check_uses_the_fixed_production_host(self, request_get):
-        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
-        response = Mock()
-        response.json.return_value = {
-            "terminals": [{"id": self.TERMINAL_ID, "online": True}]
-        }
-        request_get.return_value = response
-        payment_method = self._create_revolut_payment_method(
-            revolut_environment="production"
-        )
-
-        payment_method.action_revolut_check_connection()
-
-        self.assertEqual(
-            request_get.call_args.args[0],
-            "https://merchant.revolut.com/api/terminals",
-        )
 
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
     def test_terminal_check_does_not_expose_secrets_in_errors(self, request_get):

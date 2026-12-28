@@ -10,6 +10,7 @@ from odoo.api import call_kw
 from odoo.service.model import get_public_method
 from odoo.tests.common import new_test_user, tagged
 
+from .authorization_fixtures import different_currency
 from .test_revolut_payment import TestRevolutOrderSettlement
 
 
@@ -435,7 +436,7 @@ class TestRevolutMutationBoundaries(TestPointOfSaleCommon):
                 elif mismatch == "amount":
                     values.update(amount=10, amount_minor=1000)
                 elif mismatch == "currency":
-                    values["currency_id"] = self.env.ref("base.EUR").id
+                    values["currency_id"] = different_currency(self.session.currency_id).id
                 elif mismatch == "cart":
                     snapshot["lines"][0]["qty"] = "2"
                 operation = self._operation(payload["uuid"], payment["uuid"], **values)

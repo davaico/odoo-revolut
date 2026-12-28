@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from odoo import Command, fields
-from odoo.addons.pos_revolut.tests.authorization_fixtures import authorized_start, native_products
+from odoo.addons.pos_revolut.tests.authorization_fixtures import authorized_start, native_products, payment_fixture_env
 from odoo.addons.pos_revolut.tests.test_revolut_payment import TestRevolutPayment
 from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase, tagged
@@ -18,6 +18,7 @@ class TestRevolutRestaurantContext(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
         bridge = cls.env["ir.module.module"].search(
             [("name", "=", "pos_revolut_restaurant")], limit=1
         )

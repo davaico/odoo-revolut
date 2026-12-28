@@ -15,6 +15,8 @@ from odoo.exceptions import AccessError, UserError
 from odoo.addons.point_of_sale.tests.common import TestPointOfSaleCommon
 from odoo.tests.common import tagged
 
+from .authorization_fixtures import different_currency
+
 
 class TerminalTipFixtures:
     """Provider fixtures shared with integrated refund tests.
@@ -622,7 +624,8 @@ class TestRevolutTerminalTip(TerminalTipFixtures, TestPointOfSaleCommon):
         self.report_status = "completed"
         cases = [
             {"tip_amount": ""}, {"tip_amount": "-3.00"}, {"tip_amount": "3e0"},
-            {"tip_amount": "3.001"}, {"amount": "10300"}, {"currency": "EUR"},
+            {"tip_amount": "3.001"}, {"amount": "10300"},
+            {"currency": different_currency(self.order.currency_id).name},
             {"order_id": str(uuid4())}, {"location_id": str(uuid4())},
             {"type": "REFUND"}, {"state": "PROCESSING"},
             {"surcharge_amount": "0.01"}, {"refunded_amount": "0.01"},

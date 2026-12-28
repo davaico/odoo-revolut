@@ -9,7 +9,7 @@ from odoo.addons.point_of_sale.tests.common import TestPointOfSaleCommon
 from odoo.tests.common import tagged
 
 from .test_revolut_refund import TestRevolutRefund
-from .authorization_fixtures import configure_fixture_currency
+from .authorization_fixtures import configure_fixture_currency, different_currency
 
 
 @tagged("post_install", "-at_install")
@@ -576,7 +576,7 @@ class TestRevolutTipRefund(TestPointOfSaleCommon):
             ("wrong parent", {"related_order_id": str(uuid4())}),
             ("wrong type", {"type": "payment"}),
             ("wrong amount", {"amount": 2}),
-            ("wrong currency", {"currency": "EUR"}),
+            ("wrong currency", {"currency": different_currency(self.session.currency_id).name}),
             ("unknown state", {"state": "unexpected"}),
             ("failed prior", {"state": "failed"}),
             ("cancelled prior", {"state": "cancelled"}),

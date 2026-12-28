@@ -232,9 +232,10 @@ class TestRevolutCartPricing(TestPointOfSaleCommon):
             self._prepare(self._order(product_id=tip.id))
 
     def test_native_odoo_tip_explains_removal_before_product_eligibility(self):
-        tip = self.env.ref("point_of_sale.product_product_tip")
-        self.assertTrue(tip.active)
-        self.assertFalse(tip.available_in_pos)
+        tip = self.env["product.product"].create({
+            "name": "Cashier tip", "type": "service", "list_price": 0,
+            "available_in_pos": False, "taxes_id": [Command.clear()],
+        })
         self.pos_config.tip_product_id = tip
         order = self._order()
         order.write({

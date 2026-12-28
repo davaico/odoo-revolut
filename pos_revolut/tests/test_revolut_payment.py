@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import requests
+from freezegun import freeze_time
 from psycopg2 import IntegrityError
 from psycopg2.errors import SerializationFailure
 
@@ -20,7 +21,10 @@ from odoo.tools import mute_logger
 from odoo.api import call_kw
 
 from ..models.financial_snapshot import FinancialSnapshotError, normalize_snapshot
-from .authorization_fixtures import authorized_start, financial_posts, install_zero_reports, native_products
+from .authorization_fixtures import (
+    authorized_start, different_currency, financial_posts, install_zero_reports, native_products,
+    payment_fixture_env,
+)
 
 
 class _RevolutPaymentFixtures(TransactionCase):
@@ -33,6 +37,7 @@ class _RevolutPaymentFixtures(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
         cls.payment_method = cls.env["pos.payment.method"].create(
             {
                 "name": "Revolut payment test",
@@ -66,6 +71,10 @@ class _RevolutPaymentFixtures(TransactionCase):
         self.revolut_order_id = str(uuid4())
         self.revolut_intent_id = str(uuid4())
         self.revolut_payment_id = str(uuid4())
+
+    def _isolate_cron_clock(self):
+        # Keep unrelated pending attempts out of the cron batch on copied databases.
+        self.enterContext(freeze_time("1990-01-01 12:00:00"))
 
     def _response(self, payload):
         response = Mock()
@@ -124,6 +133,7 @@ class _RevolutPaymentFixtures(TransactionCase):
         ]
 
     def _configure_production(self):
+        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
         reference = "ODOO_REVOLUT_SECRET_PAYMENT_LIVE_TEST"
         self.env["pos.revolut.merchant.credential"].create({
             "company_id": self.env.company.id, "environment": "production",
@@ -207,6 +217,7 @@ class TestRevolutWithoutRestaurantCompanion(_RevolutPaymentFixtures):
         self.assertEqual(request.call_count, 3)
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_PAYMENT_LIVE_TEST": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
@@ -235,7 +246,6 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_odoo_sh_blocks_new_production_payment_before_reservation(self, request):
         self._configure_production()
-        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", True)
         for stage in ("staging", "dev", "support", ""):
             with self.subTest(stage=stage), patch.dict(os.environ, {"ODOO_STAGE": stage}):
                 order_uuid, line_uuid = str(uuid4()), str(uuid4())
@@ -247,6 +257,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_PAYMENT_LIVE_TEST": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_odoo_sh_preserves_production_attempt_during_poll_cancel_and_reconcile(self, request):
+        self._isolate_cron_clock()
         self._configure_production()
         order_uuid, line_uuid = str(uuid4()), str(uuid4())
         request.side_effect = self._start_responses()
@@ -353,6 +364,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_PAYMENT_TEST": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_scheduled_reconciliation_verifies_payment_without_browser(self, request):
+        self._isolate_cron_clock()
         order_uuid, line_uuid = str(uuid4()), str(uuid4())
         request.side_effect = [
             *self._start_responses(),
@@ -384,6 +396,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_PAYMENT_TEST": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_scheduled_network_error_backs_off_without_new_dispatch(self, request):
+        self._isolate_cron_clock()
         order_uuid, line_uuid = str(uuid4()), str(uuid4())
         request.side_effect = [
             *self._start_responses(),
@@ -406,6 +419,7 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_PAYMENT_TEST": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_scheduled_reconciliation_never_replays_lost_intent_creation(self, request):
+        self._isolate_cron_clock()
         order_uuid, line_uuid = str(uuid4()), str(uuid4())
         request.side_effect = [
             self._eligible_terminal(),
@@ -1450,6 +1464,9 @@ class TestRevolutConcurrentStart(TransactionCase):
                 SUPERUSER_ID,
                 {"allowed_company_ids": [company_id]},
             )
+            setup_env = payment_fixture_env(setup_env)
+            company_id = setup_env.company.id
+            reference = f"ODOO_REVOLUT_SECRET_CONCURRENCY_TEST_{company_id}"
             payment_method = setup_env["pos.payment.method"].create(
                 {
                     "name": "Revolut concurrent start test",
@@ -1459,9 +1476,7 @@ class TestRevolutConcurrentStart(TransactionCase):
                     "revolut_location_id": location_id,
                     "revolut_terminal_id": terminal_id,
                     "revolut_fulfilment_type": "eat_in",
-                    "revolut_secret_reference": (
-                        "ODOO_REVOLUT_SECRET_CONCURRENCY_TEST"
-                    ),
+                    "revolut_secret_reference": reference,
                 }
             )
             config = setup_env["pos.config"].create(
@@ -1490,7 +1505,7 @@ class TestRevolutConcurrentStart(TransactionCase):
                     "location_id": location_id,
                     "terminal_id": terminal_id,
                     "fulfilment_type": "eat_in",
-                    "secret_reference": "ODOO_REVOLUT_SECRET_CONCURRENCY_TEST",
+                    "secret_reference": reference,
                     "blocking_order_key": f"{company_id}:{order_uuid}",
                     "blocking_terminal_key": (
                         f"{company_id}:sandbox:{terminal_id}"
@@ -1911,9 +1926,7 @@ class TestRevolutOrderSettlement(TestPointOfSaleCommon):
         self.assertEqual(second.pos_payment_id.revolut_order_id, second.revolut_order_id)
 
     def test_each_revolut_line_checks_amount_currency_and_reference(self):
-        other_currency = self.env.ref("base.EUR")
-        if other_currency == self.session.currency_id:
-            other_currency = self.env.ref("base.USD")
+        other_currency = different_currency(self.session.currency_id)
         for mismatch in ("amount", "currency", "reference"):
             with self.subTest(mismatch=mismatch):
                 order_uuid = str(uuid4())
@@ -2194,6 +2207,7 @@ class TestRevolutPaymentCopies(_RevolutPaymentFixtures):
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_neutralized_copy_preserves_payment_and_blocks_reactivation(self, request, connection):
+        self._isolate_cron_clock()
         from .neutralization_fixtures import neutralize
 
         self._configure_production()

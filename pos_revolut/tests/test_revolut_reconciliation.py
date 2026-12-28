@@ -6,10 +6,18 @@ import requests
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
+
+from .authorization_fixtures import different_currency, payment_fixture_env
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutReconciliation(TransactionCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
+
     def setUp(self):
         super().setUp()
         self.registry.enter_test_mode(self.cr)
@@ -119,7 +127,7 @@ class TestRevolutReconciliation(TransactionCase):
     def test_order_evidence_must_match_amount_currency_and_original_pos_order(self, request):
         bad_orders = [
             self._order(amount=999),
-            self._order(currency="EUR"),
+            self._order(currency=different_currency(self.session.currency_id).name),
             self._order(metadata={
                 "pos_order_uuid": str(uuid4()),
                 "pos_payment_line_uuid": self.line_uuid,
@@ -140,7 +148,7 @@ class TestRevolutReconciliation(TransactionCase):
         bad_intents = [
             self._intent(order_id=str(uuid4())),
             self._intent(amount=999),
-            self._intent(currency="EUR"),
+            self._intent(currency=different_currency(self.session.currency_id).name),
             self._intent(terminal_id=str(uuid4())),
         ]
         for bad_intent in bad_intents:
@@ -208,7 +216,9 @@ class TestRevolutReconciliation(TransactionCase):
 
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_two_company_public_recovery_rejects_foreign_ids_and_unbound_source(self, request):
-        other_company = self.env["res.company"].create({"name": "Other Merchant authority"})
+        other_company = self.env["res.company"].create({
+            "name": "Other Merchant authority", "currency_id": self.session.currency_id.id,
+        })
         other_reference = "ODOO_REVOLUT_SECRET_OTHER_MERCHANT_TEST"
         other_location, other_terminal = str(uuid4()), str(uuid4())
         other_method = self.env["pos.payment.method"].with_company(other_company).create({

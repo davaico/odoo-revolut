@@ -13,6 +13,8 @@ from odoo.exceptions import AccessError
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 from odoo.tools import mute_logger
 
+from .authorization_fixtures import payment_fixture_env
+
 
 @tagged("post_install", "-at_install")
 class TestRevolutRecoveryBatches(TransactionCase):
@@ -27,9 +29,6 @@ class TestRevolutRecoveryBatches(TransactionCase):
             "odoo.addons.pos_revolut.models.payment_observation.observation_now",
             side_effect=lambda: self.now,
         ))
-        self.enterContext(patch.dict(os.environ, {
-            "ODOO_REVOLUT_SECRET_BATCH_TEST": "test-only",
-        }))
         self.request = self.enterContext(patch(
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request"
         ))
@@ -42,12 +41,11 @@ class TestRevolutRecoveryBatches(TransactionCase):
 
     def _create_payments(self, environment="sandbox"):
         self.payments = []
-        reference = "ODOO_REVOLUT_SECRET_BATCH_TEST"
-        if environment == "production":
-            reference = "ODOO_REVOLUT_SECRET_BATCH_LIVE_TEST"
-            self.enterContext(patch.dict(os.environ, {reference: "test-only"}))
         with self.registry.cursor() as cursor:
-            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env = payment_fixture_env(api.Environment(cursor, SUPERUSER_ID, self.context))
+            self.context["allowed_company_ids"] = [env.company.id]
+            reference = f"ODOO_REVOLUT_SECRET_BATCH_TEST_{environment.upper()}_{env.company.id}"
+            self.enterContext(patch.dict(os.environ, {reference: "test-only"}))
             for index in range(2):
                 method = env["pos.payment.method"].create({
                     "name": "Revolut recovery batch test",

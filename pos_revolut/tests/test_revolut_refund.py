@@ -18,6 +18,7 @@ from odoo.tools import mute_logger
 
 from odoo.addons.pos_revolut.models.financial_snapshot import FinancialSnapshotError
 
+from .authorization_fixtures import different_currency
 from .test_revolut_payment import TestRevolutOrderSettlement
 
 
@@ -84,6 +85,7 @@ class TestRevolutRefund(TestPointOfSaleCommon):
         self.env.flush_all()
 
     def _prepare_production_return(self):
+        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
         reference = "ODOO_REVOLUT_SECRET_REFUND_LIVE_TEST"
         self.env["pos.revolut.merchant.credential"].create({
             "company_id": self.env.company.id, "environment": "production",
@@ -100,12 +102,13 @@ class TestRevolutRefund(TestPointOfSaleCommon):
     def test_odoo_sh_blocks_production_refund_before_dispatch(self):
         self._prepare_production_return()
         self._save_return_draft()
-        before = self.env["pos.revolut.refund.operation"].sudo().search_count([])
+        refunds = self.env["pos.revolut.refund.operation"].sudo()
+        source = [("original_operation_id", "=", self.source.id)]
         for stage in ("staging", "dev", "support", ""):
             with self.subTest(stage=stage), patch.dict(os.environ, {"ODOO_STAGE": stage}):
                 with TestCase.assertRaisesRegex(self, UserError, "Production Revolut access is disabled"):
                     self._start()
-                self.assertEqual(self.env["pos.revolut.refund.operation"].sudo().search_count([]), before)
+                self.assertFalse(refunds.search_count(source))
         self.request.assert_not_called()
 
     def test_odoo_sh_preserves_pending_refund_and_discovery_evidence(self):
@@ -1969,7 +1972,7 @@ class TestRevolutRefund(TestPointOfSaleCommon):
     def test_refund_amount_currency_key_and_relationship_are_immutable(self):
         started = self._pending()
         operation = self.env["pos.revolut.refund.operation"].sudo().browse(started["operation_id"])
-        for values in ({"amount_minor": 1}, {"currency_id": self.env.ref("base.EUR").id},
+        for values in ({"amount_minor": 1}, {"currency_id": different_currency(self.session.currency_id).id},
                        {"idempotency_key": str(uuid4())}, {"original_operation_id": False}):
             with self.assertRaises(ValidationError):
                 operation.write(values)

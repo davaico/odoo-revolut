@@ -31,7 +31,7 @@ jobs:
           node --test pos_revolut/static/tests/revolut_payment_state.test.mjs
           pos_revolut/static/tests/refund_allowances.test.mjs
 
-      - name: Install the addon and check mocked Revolut flows
+      - name: Check mocked Revolut flows on a neutralized Odoo.sh staging fixture
         shell: bash
         run: |
           version=$(python3 -c 'import ast; print(ast.literal_eval(open("pos_revolut/__manifest__.py").read())["version"].split(".")[0])')
@@ -42,6 +42,16 @@ jobs:
           esac
 
           tests=(
+            /pos_revolut:TestRevolutPaymentMethod.test_odoo_sh_test_stages_block_production_connection_check
+            /pos_revolut:TestRevolutPaymentMethod.test_deployment_policy_allows_self_hosted_production_and_sandbox_checks
+            /pos_revolut:TestRevolutPayment.test_self_hosted_production_checkout_remains_available
+            /pos_revolut:TestRevolutPayment.test_odoo_sh_blocks_new_production_payment_before_reservation
+            /pos_revolut:TestRevolutPayment.test_odoo_sh_preserves_production_attempt_during_poll_cancel_and_reconcile
+            /pos_revolut:TestRevolutPaymentCopies.test_neutralized_copy_preserves_payment_and_blocks_reactivation
+            /pos_revolut:TestRevolutRefund.test_odoo_sh_blocks_production_refund_before_dispatch
+            /pos_revolut:TestRevolutRefund.test_odoo_sh_preserves_pending_refund_and_discovery_evidence
+            /pos_revolut:TestRevolutRefund.test_neutralization_preserves_refund_identity_and_blocks_retry_and_cron
+            /pos_revolut:TestRevolutCartPricing.test_native_odoo_tip_explains_removal_before_product_eligibility
             /pos_revolut:TestRevolutPayment.test_success_is_idempotent_and_uses_currency_exponent
             /pos_revolut:TestRevolutPayment.test_completed_intent_with_failed_payment_is_not_success
             /pos_revolut:TestRevolutPayment.test_declined_payment_is_not_success
@@ -89,7 +99,7 @@ jobs:
             /pos_revolut:TestRevolutCartAuthority.test_native_item_discounts_keep_fixed_tax
             /pos_revolut:TestRevolutCartAuthority.test_verified_gift_redemption_holds_balance_until_native_debit
           )
-          modules=pos_revolut,pos_loyalty
+          modules=pos_loyalty
           if [[ "$version" == 18 ]]; then
             modules+=,pos_sale
             tests+=(
@@ -105,8 +115,16 @@ jobs:
           "${compose[@]}" up --detach --wait db
           "${compose[@]}" run --rm --no-deps -T --entrypoint python3 odoo \
             /opt/odoo-test-guard/verify_merchant_http_guard.py
+          # Install native dependencies once, then simulate a copied database before addon tests.
           "${compose[@]}" run --rm --no-deps -T odoo \
             --database odoo_revolut_smoke --init "$modules" --stop-after-init \
+            --workers 0 --max-cron-threads 0 --log-level warn
+          "${compose[@]}" exec -T db psql -U odoo -d odoo_revolut_smoke -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO ir_config_parameter (key, value) VALUES ('database.is_neutralized', 'True')
+          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+          SQL
+          "${compose[@]}" run --rm --no-deps -T odoo \
+            --database odoo_revolut_smoke --init pos_revolut --stop-after-init \
             --workers 0 --max-cron-threads 0 --test-tags "$test_tags" \
             --log-level warn --log-handler odoo.tests.result:INFO \
             --log-handler odoo.addons.pos_revolut.tests:INFO 2>&1 | tee "$log"
