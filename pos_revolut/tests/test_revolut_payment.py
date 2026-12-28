@@ -32,6 +32,17 @@ class TestRevolutPayment(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        # Provider fixtures express 12.34 as 1234 minor units. Keep the
+        # register on a cent currency without changing any accounting currency.
+        if cls.env.company.currency_id.rounding != 0.01:
+            currency = cls.env["res.currency"].with_context(active_test=False).search(
+                [("rounding", "=", 0.01)], limit=1,
+            )
+            currency.active = True
+            company = cls.env["res.company"].create({
+                "name": "Revolut payment fixture", "currency_id": currency.id,
+            })
+            cls.env = company.with_company(company).env
         cls.payment_method = cls.env["pos.payment.method"].create(
             {
                 "name": "Revolut payment test",
