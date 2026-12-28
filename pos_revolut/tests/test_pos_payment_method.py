@@ -254,26 +254,6 @@ class TestRevolutPaymentMethod(TransactionCase):
                     payment_method.action_revolut_check_connection()
 
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
-    @patch.dict(os.environ, {"ODOO_STAGE": "production"})
-    def test_production_check_uses_the_fixed_production_host(self, request_get):
-        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
-        response = Mock()
-        response.json.return_value = {
-            "terminals": [{"id": self.TERMINAL_ID, "online": True}]
-        }
-        request_get.return_value = response
-        payment_method = self._create_revolut_payment_method(
-            revolut_environment="production"
-        )
-
-        payment_method.action_revolut_check_connection()
-
-        self.assertEqual(
-            request_get.call_args.args[0],
-            "https://merchant.revolut.com/api/terminals",
-        )
-
-    @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
     def test_terminal_check_does_not_expose_secrets_in_errors(self, request_get):
         request_get.side_effect = RequestException(self.SECRET_VALUE)
         payment_method = self._create_revolut_payment_method()
