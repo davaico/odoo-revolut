@@ -1,6 +1,7 @@
 """Native cashier-tip rejection feedback and safe undispatched tender removal."""
 from unittest.mock import patch
 
+from odoo import Command
 from odoo.addons.point_of_sale.tests.test_frontend import TestPointOfSaleHttpCommon
 from odoo.tests import tagged
 
@@ -15,9 +16,9 @@ class TestOdooTipBrowser(TestPointOfSaleHttpCommon):
 
     def test_native_odoo_tip_feedback_preserves_safe_tender_removal(self):
         self._configure_revolut_checkout()
+        # Odoo 18 loads the native tip by XML ID even when hidden from the POS catalog.
         tip = self.env.ref("point_of_sale.product_product_tip")
-        self.assertTrue(tip.active)
-        self.assertFalse(tip.available_in_pos)
+        tip.write({"active": True, "available_in_pos": False, "taxes_id": [Command.clear()]})
         self.main_pos_config.write({"iface_tipproduct": True, "tip_product_id": tip.id})
         with patch(
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
@@ -26,8 +27,8 @@ class TestOdooTipBrowser(TestPointOfSaleHttpCommon):
             self.start_pos_tour("pos_revolut_odoo_tip_rejection")
         provider.assert_not_called()
         self.env.invalidate_all()
-        self.assertFalse(self.env["pos.revolut.payment.operation"].search([]))
-        self.assertFalse(self.env["pos.revolut.refund.operation"].search([]))
+        self.assertFalse(self.env["pos.revolut.payment.operation"].search(self.checkout_operation_domain))
+        self.assertFalse(self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain))
         orders = self.env["pos.order"].search([
             ("session_id", "=", self.main_pos_config.current_session_id.id),
         ])

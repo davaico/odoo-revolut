@@ -286,7 +286,9 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         )
         self.desk_pad.write({"list_price": 12.34, "taxes_id": [Command.clear()]})
         self.main_pos_config.with_user(self.pos_user).open_ui()
-        self.main_pos_config.current_session_id.set_opening_control(0, "")
+        session = self.main_pos_config.current_session_id
+        session.set_opening_control(0, "")
+        self.checkout_operation_domain = [("pos_session_id", "=", session.id)]
         return revolut_method
 
     def test_odoo_sh_restriction_is_explained_without_terminal_or_secret_errors(self):
@@ -1483,7 +1485,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             self.start_pos_tour(f"pos_revolut_cancel_preparation_{stage}")
         request.assert_not_called()
         self.env.invalidate_all()
-        self.assertFalse(self.env["pos.revolut.payment.operation"].search([]))
+        self.assertFalse(self.env["pos.revolut.payment.operation"].search(self.checkout_operation_domain))
         orders = self.env["pos.order"].search([
             ("session_id", "=", self.main_pos_config.current_session_id.id),
         ])
@@ -1704,7 +1706,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         ):
             self.start_pos_tour("pos_revolut_payment_discovery_alternative")
         self.env.invalidate_all()
-        self.assertFalse(self.env["pos.revolut.payment.operation"].search([]))
+        self.assertFalse(self.env["pos.revolut.payment.operation"].search(self.checkout_operation_domain))
 
     def test_invalid_payment_snapshot_recovers_after_correction_and_reload(self):
         operations, _calls = self._run_unsuccessful_checkout(
@@ -1719,7 +1721,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
             operations.pos_payment_id.uuid, operations.payment_line_uuid
         )
         self.assertEqual(operations.pos_payment_id.payment_ref_no, self.ORDER_ID)
-        self.assertFalse(self.env["pos.revolut.refund.operation"].search([]))
+        self.assertFalse(self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain))
 
     def test_invalid_payment_snapshot_line_can_be_removed_for_cash_without_dispatch(self):
         self._configure_revolut_checkout()
@@ -1731,8 +1733,8 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         request.assert_not_called()
 
         self.env.invalidate_all()
-        self.assertFalse(self.env["pos.revolut.payment.operation"].search([]))
-        self.assertFalse(self.env["pos.revolut.refund.operation"].search([]))
+        self.assertFalse(self.env["pos.revolut.payment.operation"].search(self.checkout_operation_domain))
+        self.assertFalse(self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain))
         orders = self.env["pos.order"].search([
             ("session_id", "=", self.main_pos_config.current_session_id.id),
             ("state", "=", "paid"),
@@ -1965,13 +1967,13 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         })
         self._run_full_refund("pos_revolut_refund_terminal_idle", next_sale=True)
         self.env.invalidate_all()
-        refunds = self.env["pos.revolut.refund.operation"].search([])
+        refunds = self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain)
         self.assertEqual(len(refunds), 1)
         self.assertEqual(refunds.state, "verified")
         returned = self.env["pos.order"].search([("uuid", "=", refunds.order_uuid)])
         self.assertEqual(len(returned), 1)
         self.assertEqual(returned.state, "draft")
-        sales = self.env["pos.revolut.payment.operation"].search([])
+        sales = self.env["pos.revolut.payment.operation"].search(self.checkout_operation_domain)
         self.assertEqual(len(sales), 2)
         self.assertEqual(set(sales.mapped("state")), {"verified"})
         self.assertEqual(set(sales.mapped("pos_order_id.state")), {"paid"})
@@ -2022,13 +2024,13 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_refund_discovery_failure_allows_cash_without_refund_dispatch(self):
         self._run_full_refund("pos_revolut_refund_discovery_alternative", "undispatched")
         self.env.invalidate_all()
-        self.assertFalse(self.env["pos.revolut.refund.operation"].search([]))
+        self.assertFalse(self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain))
 
     def test_invalid_refund_snapshot_recovers_after_correction_and_reload(self):
         calls = self._run_full_refund("pos_revolut_refund_snapshot_recovery")
         self.env.invalidate_all()
-        refunds = self.env["pos.revolut.refund.operation"].search([])
-        payments = self.env["pos.revolut.payment.operation"].search([])
+        refunds = self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain)
+        payments = self.env["pos.revolut.payment.operation"].search(self.checkout_operation_domain)
         self.assertEqual(len(refunds), 1)
         self.assertEqual(len(payments), 1)
         self.assertEqual(refunds.state, "verified")
@@ -2128,7 +2130,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
         self._run_full_refund("pos_revolut_two_refunds_stale_native_recovery",
                               refund_minor=617, refund_parts=2)
         self.env.invalidate_all()
-        refunds = self.env["pos.revolut.refund.operation"].search([])
+        refunds = self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain)
         self.assertEqual(len(refunds), 2)
         self.assertEqual(set(refunds.mapped("state")), {"verified"})
         self.assertEqual(len(refunds.pos_order_id), 1)
@@ -2141,7 +2143,7 @@ class TestRevolutVerifiedCheckout(TestPointOfSaleHttpCommon):
     def test_completed_refund_native_refresh_recovers_without_second_refund(self):
         self._run_full_refund("pos_revolut_refund_stale_native_recovery")
         self.env.invalidate_all()
-        refunds = self.env["pos.revolut.refund.operation"].search([])
+        refunds = self.env["pos.revolut.refund.operation"].search(self.checkout_operation_domain)
         self.assertEqual(len(refunds), 1)
         self.assertEqual(refunds.state, "verified")
         self.assertEqual(refunds.pos_order_id.state, "paid")

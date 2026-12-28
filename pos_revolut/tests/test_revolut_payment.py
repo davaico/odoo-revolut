@@ -33,6 +33,17 @@ class _RevolutPaymentFixtures(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        # Provider fixtures express 12.34 as 1234 minor units. Keep the
+        # register on a cent currency without changing any accounting currency.
+        if cls.env.company.currency_id.rounding != 0.01:
+            currency = cls.env["res.currency"].with_context(active_test=False).search(
+                [("rounding", "=", 0.01)], limit=1,
+            )
+            currency.active = True
+            company = cls.env["res.company"].create({
+                "name": "Revolut payment fixture", "currency_id": currency.id,
+            })
+            cls.env = company.with_company(company).env
         cls.payment_method = cls.env["pos.payment.method"].create(
             {
                 "name": "Revolut payment test",
@@ -124,6 +135,7 @@ class _RevolutPaymentFixtures(TransactionCase):
         ]
 
     def _configure_production(self):
+        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
         reference = "ODOO_REVOLUT_SECRET_PAYMENT_LIVE_TEST"
         self.env["pos.revolut.merchant.credential"].create({
             "company_id": self.env.company.id, "environment": "production",
@@ -235,7 +247,6 @@ class TestRevolutPayment(_RevolutPaymentFixtures):
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_odoo_sh_blocks_new_production_payment_before_reservation(self, request):
         self._configure_production()
-        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", True)
         for stage in ("staging", "dev", "support", ""):
             with self.subTest(stage=stage), patch.dict(os.environ, {"ODOO_STAGE": stage}):
                 order_uuid, line_uuid = str(uuid4()), str(uuid4())
