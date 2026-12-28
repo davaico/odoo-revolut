@@ -48,6 +48,7 @@ jobs:
             /pos_revolut:TestRevolutPayment.test_odoo_sh_blocks_new_production_payment_before_reservation
             /pos_revolut:TestRevolutPayment.test_odoo_sh_preserves_production_attempt_during_poll_cancel_and_reconcile
             /pos_revolut:TestRevolutPaymentCopies.test_neutralized_copy_preserves_payment_and_blocks_reactivation
+            /pos_revolut:TestRevolutRefund.test_odoo_sh_blocks_production_refund_before_dispatch
             /pos_revolut:TestRevolutRefund.test_odoo_sh_preserves_pending_refund_and_discovery_evidence
             /pos_revolut:TestRevolutRefund.test_neutralization_preserves_refund_identity_and_blocks_retry_and_cron
             /pos_revolut:TestRevolutCartPricing.test_native_odoo_tip_explains_removal_before_product_eligibility
