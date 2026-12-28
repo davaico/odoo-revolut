@@ -6,13 +6,15 @@ from odoo import Command
 from odoo.exceptions import AccessError
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 
-from .authorization_fixtures import authorized_start, financial_posts, native_products
+from .authorization_fixtures import authorized_start, financial_posts, native_products, payment_fixture_env
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutAuthorization(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
         cls.company = cls.env.company
         cls.other_company = cls.env["res.company"].create({
             "name": "Revolut authorization other company",

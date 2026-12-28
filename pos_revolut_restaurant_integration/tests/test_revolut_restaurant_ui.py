@@ -1,4 +1,5 @@
 """Native Restaurant browser startup, checkout and table guards."""
+import os
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from odoo.addons.pos_revolut.tests.authorization_fixtures import install_zero_re
 
 @tagged("post_install", "-at_install", "pos_revolut_restaurant")
 class TestRevolutRestaurantPosStarts(TestPointOfSaleHttpCommon):
+    @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_TEST_TERMINAL": "test-only"})
     def test_restaurant_table_checkout_verifies_revolut_payment(self):
         method = self.env["pos.payment.method"].create({
             "name": "Revolut",

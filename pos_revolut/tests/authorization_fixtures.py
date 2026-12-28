@@ -15,6 +15,35 @@ from odoo import Command, api
 from ..models.financial_snapshot import normalize_snapshot
 
 
+# Independent RPC cursors commit fixture data. Reuse only this run's test company.
+_PAYMENT_COMPANY = f"Revolut payment fixture {uuid4().hex}"
+
+
+def payment_fixture_env(env):
+    """Keep 12.34 → 1234 provider fixtures independent of the database currency."""
+    if env.company.currency_id.rounding == 0.01:
+        return env
+    companies = env["res.company"]
+    company = companies.search([("name", "=", _PAYMENT_COMPANY)], limit=1)
+    if not company:
+        currency = env["res.currency"].with_context(active_test=False).search(
+            [("rounding", "=", 0.01)], order="active desc, id", limit=1,
+        )
+        currency.active = True
+        company = companies.create({"name": _PAYMENT_COMPANY, "currency_id": currency.id})
+        # Only post-install tests need journals for posting and session closing.
+        if env.registry.loaded:
+            env["account.chart.template"].try_loading("generic_coa", company, install_demo=False)
+            # The chart can supply a currency from its fiscal country.
+            company.currency_id = currency
+    return env(context=dict(env.context, allowed_company_ids=company.ids))
+
+
+def different_currency(currency):
+    """Use a real currency distinct from the one on the order under test."""
+    return currency.env.ref("base.USD" if currency.name == "EUR" else "base.EUR")
+
+
 def create_legacy_pos_order(session):
     """Seed a native historical order with an absent UUID."""
     return session.env["pos.order"].create({
@@ -34,10 +63,12 @@ def native_products(env, config):
     })
     product = env["product.product"].create({
         "name": "Revolut priced fixture", "available_in_pos": True, "list_price": 12.34,
+        "company_id": config.company_id.id,
         "taxes_id": [Command.clear()], "property_account_income_id": income.id,
     })
     config.tip_product_id = env["product.product"].create({
         "name": "Revolut terminal tip fixture", "taxes_id": [Command.clear()],
+        "company_id": config.company_id.id,
         "property_account_income_id": income.id,
     })
     return product

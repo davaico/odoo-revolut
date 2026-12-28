@@ -17,6 +17,8 @@ from odoo.service.model import retrying
 from odoo.tests.common import TransactionCase, tagged
 from odoo.tools import mute_logger
 
+from .authorization_fixtures import payment_fixture_env
+
 
 @tagged("post_install", "-at_install")
 class TestRevolutCartAuthorityConcurrency(TransactionCase):
@@ -37,14 +39,16 @@ class TestRevolutCartAuthorityConcurrency(TransactionCase):
         self.report_status = "completed"
         self.report_ids = set()
         with self.registry.cursor() as cursor:
-            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env = payment_fixture_env(api.Environment(cursor, SUPERUSER_ID, self.context))
+            self.context["allowed_company_ids"] = [env.company.id]
+            self.secret_reference = f"ODOO_REVOLUT_SECRET_CART_RACE_TEST_{env.company.id}"
             self.currency_id, self.currency_code = env.company.currency_id.id, env.company.currency_id.name
             method = env["pos.payment.method"].create({
                 "name": "Authorized base concurrency", "payment_method_type": "terminal",
                 "use_payment_terminal": "revolut", "revolut_environment": "sandbox",
                 "revolut_location_id": str(uuid4()), "revolut_terminal_id": str(uuid4()),
                 "revolut_fulfilment_type": "eat_in",
-                "revolut_secret_reference": "ODOO_REVOLUT_SECRET_CART_RACE_TEST",
+                "revolut_secret_reference": self.secret_reference,
             })
             product = env["product.product"].create({
                 "name": "Concurrent authorized base", "list_price": 100,
@@ -75,7 +79,7 @@ class TestRevolutCartAuthorityConcurrency(TransactionCase):
             self.method_id, self.session_id, self.order_id = method.id, session.id, order.id
             self.location_id, self.terminal_id = method.revolut_location_id, method.revolut_terminal_id
             cursor.commit()
-        self.enterContext(patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_CART_RACE_TEST": "test-only"}))
+        self.enterContext(patch.dict(os.environ, {self.secret_reference: "test-only"}))
         self.request = self.enterContext(patch(
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request", side_effect=self.http))
 

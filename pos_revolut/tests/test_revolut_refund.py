@@ -17,6 +17,7 @@ from odoo.tools import mute_logger
 
 from odoo.addons.pos_revolut.models.financial_snapshot import FinancialSnapshotError
 
+from .authorization_fixtures import different_currency
 from .test_revolut_payment import TestRevolutOrderSettlement
 
 
@@ -1834,7 +1835,7 @@ class TestRevolutRefund(CommonPosTest):
     def test_refund_amount_currency_key_and_relationship_are_immutable(self):
         started = self._pending()
         operation = self.env["pos.revolut.refund.operation"].sudo().browse(started["operation_id"])
-        for values in ({"amount_minor": 1}, {"currency_id": self.env.ref("base.EUR").id},
+        for values in ({"amount_minor": 1}, {"currency_id": different_currency(self.session.currency_id).id},
                        {"idempotency_key": str(uuid4())}, {"original_operation_id": False}):
             with self.assertRaises(ValidationError):
                 operation.write(values)

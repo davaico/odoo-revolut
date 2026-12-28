@@ -9,7 +9,7 @@ from odoo.exceptions import UserError
 from odoo.tests.common import TransactionCase, tagged
 
 from odoo.addons.pos_revolut.tests import test_revolut_payment
-from odoo.addons.pos_revolut.tests.authorization_fixtures import authorized_start, financial_posts, native_products
+from odoo.addons.pos_revolut.tests.authorization_fixtures import authorized_start, financial_posts, native_products, payment_fixture_env
 
 
 @tagged("post_install", "-at_install", "pos_revolut_restaurant")
@@ -20,6 +20,7 @@ class TestRevolutRestaurantContext(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
         cls.method = cls.env["pos.payment.method"].create({
             "name": "Restaurant Revolut test",
             "payment_method_type": "terminal",

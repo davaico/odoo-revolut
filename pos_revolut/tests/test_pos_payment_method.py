@@ -6,9 +6,10 @@ from requests import RequestException
 
 from odoo import Command
 from odoo.exceptions import AccessError, UserError, ValidationError
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutPaymentMethod(TransactionCase):
     LOCATION_ID = "123e4567-e89b-12d3-a456-426614174000"
     SECRET_REFERENCE = "ODOO_REVOLUT_SECRET_TEST_TERMINAL"
@@ -212,7 +213,9 @@ class TestRevolutPaymentMethod(TransactionCase):
                     payment_method.action_revolut_check_connection()
 
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.get")
+    @patch.dict(os.environ, {"ODOO_STAGE": "production"})
     def test_production_check_uses_the_fixed_production_host(self, request_get):
+        self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", False)
         response = Mock()
         response.json.return_value = {
             "terminals": [{"id": self.TERMINAL_ID, "online": True}]

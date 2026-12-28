@@ -9,9 +9,10 @@ import requests
 from odoo import Command
 from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.service.model import call_kw
-from odoo.tests.common import TransactionCase, new_test_user
+from odoo.tests.common import TransactionCase, new_test_user, tagged
 
 
+@tagged("post_install", "-at_install")
 class TestRevolutCredentialAuthority(TransactionCase):
     @classmethod
     def setUpClass(cls):
@@ -69,7 +70,7 @@ class TestRevolutCredentialAuthority(TransactionCase):
             "pos_session_id": self.session.id,
             "order_uuid": str(uuid4()),
             "payment_line_uuid": str(uuid4()),
-            "amount": 0.01,
+            "amount": 10 ** -self.session.currency_id.decimal_places,
             "amount_minor": 1,
             "currency_id": self.session.currency_id.id,
             "currency_code": self.session.currency_id.name,
@@ -176,7 +177,7 @@ class TestRevolutCredentialAuthority(TransactionCase):
             [f"Bearer {secret}"] * 2,
         )
 
-    def test_odoo_sh_test_workers_block_live_connections_and_frozen_operations(self):
+    def test_nonproduction_stages_and_neutralized_databases_block_live_requests(self):
         method = self._method(self.company, "ODOO_REVOLUT_SECRET_LIVE_TEST", "production")
         operation = self._operation(method)
         snapshot = {
@@ -189,8 +190,12 @@ class TestRevolutCredentialAuthority(TransactionCase):
         ) as request_get, patch(
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
         ) as request:
-            for stage in ("dev", "staging", "", "support"):
-                with self.subTest(stage=stage):
+            for stage, neutralized in (
+                ("dev", False), ("staging", False), ("", False), ("support", False),
+                ("production", True),
+            ):
+                with self.subTest(stage=stage, neutralized=neutralized):
+                    self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", neutralized)
                     os.environ["ODOO_STAGE"] = stage
                     with self.assertRaisesRegex(UserError, "Production Revolut access is disabled"):
                         method.with_user(self.manager).action_revolut_check_connection()
@@ -258,7 +263,7 @@ class TestRevolutCredentialAuthority(TransactionCase):
         self.own_method.invalidate_recordset()
         with self.assertRaises(UserError):
             self.own_method.with_user(self.cashier).revolut_start_payment(
-                self.session.id, str(uuid4()), str(uuid4()), 0.01,
+                self.session.id, str(uuid4()), str(uuid4()), 10 ** -self.session.currency_id.decimal_places,
                 self.session.currency_id.id,
             )
         with self.assertRaises(UserError):

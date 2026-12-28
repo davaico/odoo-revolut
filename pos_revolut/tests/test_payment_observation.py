@@ -982,7 +982,7 @@ class TestRevolutPaymentObservation(TransactionCase):
                     "revolut_location_id": self.location_id,
                     "revolut_fulfilment_type": "eat_in",
                     "revolut_environment": "sandbox",
-                    "revolut_secret_reference": "ODOO_REVOLUT_SECRET_RETRY_RACE_TEST",
+                    "revolut_secret_reference": self.secret_reference,
                 })
                 config = env["pos.config"].create({
                     "name": "Independent Revolut observation",

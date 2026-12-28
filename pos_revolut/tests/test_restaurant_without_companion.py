@@ -6,7 +6,7 @@ from uuid import uuid4
 from odoo import Command
 from odoo.tests.common import TransactionCase, tagged
 
-from .authorization_fixtures import authorized_start, financial_posts, native_products
+from .authorization_fixtures import authorized_start, financial_posts, native_products, payment_fixture_env
 
 
 @tagged("post_install", "-at_install", "-standard", "revolut_restaurant_without_companion")
@@ -14,6 +14,7 @@ class TestRestaurantWithoutCompanion(TransactionCase):
     @patch.dict(os.environ, {"ODOO_REVOLUT_SECRET_TEST_TERMINAL": "test-only"})
     @patch("odoo.addons.pos_revolut.models.pos_payment_method.requests.request")
     def test_restaurant_rejects_new_sales_and_recovers_existing_payment(self, provider):
+        self.env = payment_fixture_env(self.env)
         mode = self.enter_registry_test_mode()
         mode.__enter__()
         self.addCleanup(mode.__exit__, None, None, None)
