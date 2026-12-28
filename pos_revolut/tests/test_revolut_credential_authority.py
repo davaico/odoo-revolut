@@ -176,7 +176,7 @@ class TestRevolutCredentialAuthority(TransactionCase):
             [f"Bearer {secret}"] * 2,
         )
 
-    def test_odoo_sh_test_workers_block_live_connections_and_frozen_operations(self):
+    def test_nonproduction_stages_and_neutralized_databases_block_live_requests(self):
         method = self._method(self.company, "ODOO_REVOLUT_SECRET_LIVE_TEST", "production")
         operation = self._operation(method)
         snapshot = {
@@ -189,8 +189,12 @@ class TestRevolutCredentialAuthority(TransactionCase):
         ) as request_get, patch(
             "odoo.addons.pos_revolut.models.pos_payment_method.requests.request",
         ) as request:
-            for stage in ("dev", "staging", "", "support"):
-                with self.subTest(stage=stage):
+            for stage, neutralized in (
+                ("dev", False), ("staging", False), ("", False), ("support", False),
+                ("production", True),
+            ):
+                with self.subTest(stage=stage, neutralized=neutralized):
+                    self.env["ir.config_parameter"].sudo().set_param("database.is_neutralized", neutralized)
                     os.environ["ODOO_STAGE"] = stage
                     with self.assertRaisesRegex(UserError, "Production Revolut access is disabled"):
                         method.with_user(self.manager).action_revolut_check_connection()
