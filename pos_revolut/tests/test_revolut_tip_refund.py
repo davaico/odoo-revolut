@@ -8,6 +8,7 @@ from odoo import Command, fields
 from odoo.addons.point_of_sale.tests.common import CommonPosTest
 from odoo.tests.common import tagged
 
+from .authorization_fixtures import different_currency
 from .test_revolut_refund import TestRevolutRefund
 
 
@@ -505,7 +506,7 @@ class TestRevolutTipRefund(CommonPosTest):
             ("wrong parent", {"related_order_id": str(uuid4())}),
             ("wrong type", {"type": "payment"}),
             ("wrong amount", {"amount": 2}),
-            ("wrong currency", {"currency": "EUR"}),
+            ("wrong currency", {"currency": different_currency(self.session.currency_id).name}),
             ("unknown state", {"state": "unexpected"}),
             ("failed prior", {"state": "failed"}),
             ("cancelled prior", {"state": "cancelled"}),

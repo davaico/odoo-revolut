@@ -10,7 +10,7 @@ from odoo.exceptions import AccessError
 from odoo.service.model import call_kw
 from odoo.tests.common import TransactionCase, new_test_user, tagged
 
-from .authorization_fixtures import install_zero_reports, native_products, prepare_fixture
+from .authorization_fixtures import install_zero_reports, native_products, payment_fixture_env, prepare_fixture
 
 
 @tagged('post_install', '-at_install')
@@ -18,6 +18,7 @@ class TestSharedPosSessionAccess(TransactionCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.env = payment_fixture_env(cls.env)
         cls.company = cls.env.company
         cls.other_company = cls.env['res.company'].create({'name': 'Ticket 30 other company'})
         cls.users = {}

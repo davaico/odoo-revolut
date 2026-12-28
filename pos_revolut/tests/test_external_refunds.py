@@ -13,6 +13,7 @@ from odoo.exceptions import AccessError, UserError
 from odoo.service.model import call_kw
 from odoo.tests.common import tagged, TransactionCase, new_test_user
 
+from .authorization_fixtures import payment_fixture_env
 from .test_revolut_refund import TestRevolutRefund
 from .test_revolut_refund_concurrency import TestRevolutRefundConcurrency
 from .test_revolut_tip_refund import TestRevolutTipRefund
@@ -1198,7 +1199,8 @@ class TestExternalRefundConcurrency(TransactionCase):
         self.provider_order, self.provider_refund = str(uuid4()), str(uuid4())
         self.secret_reference = "ODOO_REVOLUT_SECRET_EXTERNAL_RACE_" + uuid4().hex.upper()
         with self.registry.cursor() as cursor:
-            env = api.Environment(cursor, SUPERUSER_ID, self.context)
+            env = payment_fixture_env(api.Environment(cursor, SUPERUSER_ID, self.context))
+            self.context["allowed_company_ids"] = [env.company.id]
             method = env["pos.payment.method"].create({
                 "name": "Revolut refund concurrency test",
                 "payment_method_type": "terminal",

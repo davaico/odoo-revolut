@@ -65,7 +65,7 @@ class TestRevolutNeutralization(TransactionCase):
             "payment_method_id": method.id, "company_id": company.id,
             "pos_config_id": config.id, "pos_session_id": session.id,
             "order_uuid": str(uuid4()), "payment_line_uuid": str(uuid4()),
-            "amount": 1.0, "amount_minor": 100,
+            "amount": 1.0, "amount_minor": 10 ** session.currency_id.decimal_places,
             "currency_id": session.currency_id.id, "currency_code": session.currency_id.name,
             "environment": "production", "location_id": method.revolut_location_id,
             "terminal_id": method.revolut_terminal_id, "fulfilment_type": "eat_in",
